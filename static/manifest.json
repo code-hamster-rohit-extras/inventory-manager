@@ -1,0 +1,9 @@
+{
+  "name": "Inventory Manager (Stocks & Invoices)",
+  "short_name": "Inventory",
+  "description": "Company-to-Party AI Stock Intake and Party-to-Doctor Estimated Billing",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f1f5f9",
+  "theme_color": "#0f766e"
+}

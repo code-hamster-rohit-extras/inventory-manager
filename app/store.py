@@ -1,0 +1,1688 @@
+"""Zero-SQLite in-memory + temp-cache data store backed by Google Drive event log & snapshots."""
+from __future__ import annotations
+
+import copy
+import json
+import mimetypes
+import re
+import threading
+import time
+import uuid
+from datetime import date, datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .config import (
+    BILLS_DIR,
+    COMPACT_EVERY_N_EVENTS,
+    DEFAULT_BUSINESS_NAME,
+    EVENTS_CACHE_DIR,
+    GDRIVE_CLIENT_ID,
+    GDRIVE_CLIENT_SECRET,
+    GDRIVE_CONFIGURED,
+    GDRIVE_REFRESH_TOKEN,
+    GDRIVE_ROOT_FOLDER_ID,
+    GDRIVE_ROOT_FOLDER_NAME,
+    PENDING_FILES_MANIFEST,
+    STATE_CACHE_FILE,
+    STORAGE_MODE,
+    SYNC_INTERVAL_SEC,
+    SYNC_WRITE_THROUGH,
+    UPLOADS_DIR,
+)
+from .gdrive_client import GoogleDriveClient
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def normalize_text(value: str | None) -> str:
+    if not value:
+        return ""
+    return re.sub(r"\s+", " ", value.strip()).lower()
+
+
+def normalize_batch(value: str | None) -> str:
+    if not value:
+        return ""
+    return re.sub(r"\s+", "", value.strip()).upper()
+
+
+def normalize_expiry(value: str | None) -> str:
+    if not value:
+        return ""
+    s = value.strip()
+    if not s:
+        return ""
+    m = re.match(r"^(\d{4})[-/.](\d{1,2})(?:[-/.]\d{1,2})?$", s)
+    if m:
+        yr, mo = int(m.group(1)), int(m.group(2))
+        if 1 <= mo <= 12:
+            return f"{yr:04d}-{mo:02d}"
+    m = re.match(r"^(\d{1,2})[-/.](\d{2,4})$", s)
+    if m:
+        mo, yr = int(m.group(1)), int(m.group(2))
+        if yr < 100:
+            yr += 2000
+        if 1 <= mo <= 12:
+            return f"{yr:04d}-{mo:02d}"
+    months = {
+        "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+        "jul": 7, "aug": 8, "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dec": 12,
+    }
+    m = re.match(r"^([A-Za-z]{3,4})[-/.\s]+(\d{2,4})$", s)
+    if m and m.group(1).lower() in months:
+        mo = months[m.group(1).lower()]
+        yr = int(m.group(2))
+        if yr < 100:
+            yr += 2000
+        return f"{yr:04d}-{mo:02d}"
+    return s.upper()
+
+
+def expiry_status(expiry_norm: str) -> str:
+    if not expiry_norm or not re.match(r"^\d{4}-\d{2}$", expiry_norm):
+        return "UNKNOWN"
+    try:
+        yr, mo = map(int, expiry_norm.split("-"))
+        if mo == 12:
+            exp_date = date(yr, 12, 31)
+        else:
+            exp_date = date(yr, mo + 1, 1).fromordinal(date(yr, mo + 1, 1).toordinal() - 1)
+        days_left = (exp_date - date.today()).days
+        if days_left < 0:
+            return "EXPIRED"
+        if days_left <= 90:
+            return "NEAR_EXPIRY"
+        return "OK"
+    except Exception:
+        return "UNKNOWN"
+
+
+def round_money(value: Any, default: float = 0.0) -> float:
+    if value is None or value == "":
+        return default
+    try:
+        return round(float(value), 2)
+    except (ValueError, TypeError):
+        return default
+
+
+def round_qty(value: Any, default: float = 0.0) -> float:
+    if value is None or value == "":
+        return default
+    try:
+        return round(float(value), 3)
+    except (ValueError, TypeError):
+        return default
+
+
+def _empty_state() -> dict[str, Any]:
+    now = utc_now_iso()
+    return {
+        "schema_version": 1,
+        "last_event_seq": 0,
+        "snapshot_event_seq": 0,
+        "counters": {
+            "company_id": 0,
+            "party_id": 0,
+            "doctor_id": 0,
+            "product_id": 0,
+            "doc_id": 0,
+            "image_id": 0,
+            "line_id": 0,
+            "lot_id": 0,
+            "bill_id": 0,
+            "bill_number": 0,
+            "sale_item_id": 0,
+            "movement_id": 0,
+            "usage_id": 0,
+        },
+        "settings": {
+            "business_name": DEFAULT_BUSINESS_NAME,
+            "business_address": "",
+            "business_phone": "",
+            "payment_footer": "This is an Estimated Bill issued for payment settlement.",
+        },
+        "companies": {},          # str(id) -> dict
+        "parties": {},
+        "doctors": {},
+        "products": {},
+        "source_documents": {},
+        "source_document_images": {},
+        "source_document_items": {},
+        "stock_lots": {},
+        "sale_bills": {},
+        "sale_bill_items": {},
+        "stock_movements": [],    # append-only list
+        "ai_usage_log": [],       # append-only list
+        "updated_at": now,
+    }
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+class InventoryStore:
+    """
+    Fast in-memory state + local temp cache + immutable event log + background Google Drive sync.
+    No SQLite is used anywhere.
+    """
+
+    def __init__(
+        self,
+        drive_client: GoogleDriveClient | None = None,
+        start_worker: bool = True,
+        write_through: bool | None = None,
+    ) -> None:
+        self._lock = threading.RLock()
+        self._sync_event = threading.Event()
+        self._stop_event = threading.Event()
+        self._worker: threading.Thread | None = None
+        self._state: dict[str, Any] = _empty_state()
+        self._pending_files: list[dict[str, str]] = []
+        self._syncing = False
+        self._last_sync_at = ""
+        self._last_pull_ts = 0.0
+        self._last_error = ""
+        self._total_events_synced = 0
+        self._initialized = False
+        self.write_through = SYNC_WRITE_THROUGH if write_through is None else write_through
+        self._start_worker = start_worker and (not self.write_through)
+
+        if drive_client is not None:
+            self.drive: GoogleDriveClient | None = drive_client
+            self.mode = "gdrive"
+        elif STORAGE_MODE == "gdrive" and GDRIVE_CONFIGURED:
+            self.drive = GoogleDriveClient(
+                client_id=GDRIVE_CLIENT_ID,
+                client_secret=GDRIVE_CLIENT_SECRET,
+                refresh_token=GDRIVE_REFRESH_TOKEN,
+                root_folder_id=GDRIVE_ROOT_FOLDER_ID,
+                root_folder_name=GDRIVE_ROOT_FOLDER_NAME,
+            )
+            self.mode = "gdrive"
+        else:
+            self.drive = None
+            self.mode = "local_temp"
+
+    def init(self) -> None:
+        with self._lock:
+            if self._initialized:
+                return
+            self._load_pending_files_manifest()
+            loaded = False
+
+            # 1) When connected to Google Drive, pull latest snapshot + replay unmerged events
+            if self.drive is not None:
+                try:
+                    self._pull_from_drive()
+                    loaded = True
+                    self._last_sync_at = utc_now_iso()
+                    self._last_pull_ts = time.time()
+                    self._last_error = ""
+                except Exception as exc:
+                    self._last_error = f"Initial Drive pull failed (using local cache): {exc}"
+
+            # 2) Fall back to fast local temp cache if Drive unavailable or in local_temp mode
+            if not loaded and STATE_CACHE_FILE.exists():
+                try:
+                    raw = json.loads(STATE_CACHE_FILE.read_text(encoding="utf-8"))
+                    base = _empty_state()
+                    base.update(raw)
+                    self._state = base
+                    loaded = True
+                except Exception:
+                    self._state = _empty_state()
+
+            # 3) Replay any pending local events not yet reflected in state
+            self._replay_local_pending_events()
+            _atomic_write_json(STATE_CACHE_FILE, self._state)
+            self._initialized = True
+
+        if self._start_worker and self.drive is not None and self._worker is None:
+            self._stop_event.clear()
+            self._worker = threading.Thread(target=self._sync_loop, name="gdrive-sync-worker", daemon=True)
+            self._worker.start()
+
+    def shutdown(self) -> None:
+        """Flush pending events/files to Google Drive gracefully before exit."""
+        if self.drive is not None:
+            try:
+                self.sync_now(force_compact=self._uncompacted_event_count() > 0)
+            except Exception:
+                pass
+        self._stop_event.set()
+        self._sync_event.set()
+        if self._worker and self._worker.is_alive():
+            self._worker.join(timeout=5.0)
+        self._worker = None
+
+    def _load_pending_files_manifest(self) -> None:
+        if PENDING_FILES_MANIFEST.exists():
+            try:
+                self._pending_files = json.loads(PENDING_FILES_MANIFEST.read_text(encoding="utf-8"))
+            except Exception:
+                self._pending_files = []
+        else:
+            self._pending_files = []
+
+    def _save_pending_files_manifest(self) -> None:
+        _atomic_write_json(PENDING_FILES_MANIFEST, self._pending_files)
+
+    def _pull_from_drive(self) -> None:
+        assert self.drive is not None
+        self.drive.ensure_root_folder()
+        snap_file = self.drive.find_file("snapshot.json", "data")
+        if snap_file:
+            raw = self.drive.download_bytes(snap_file["id"])
+            loaded = json.loads(raw.decode("utf-8"))
+            base = _empty_state()
+            base.update(loaded)
+            self._state = base
+        else:
+            self._state = _empty_state()
+
+        # Replay any immutable event files newer than snapshot_event_seq
+        event_files = self.drive.list_files("data/events")
+        event_files.sort(key=lambda f: f.get("name", ""))
+        for ef in event_files:
+            name = ef.get("name", "")
+            m = re.match(r"^(\d+)_", name)
+            seq_hint = int(m.group(1)) if m else 0
+            if seq_hint and seq_hint <= int(self._state.get("last_event_seq", 0)):
+                continue
+            ev_bytes = self.drive.download_bytes(ef["id"])
+            event = json.loads(ev_bytes.decode("utf-8"))
+            self._apply_event(event)
+
+    def _replay_local_pending_events(self) -> None:
+        pending = sorted(EVENTS_CACHE_DIR.glob("*.json"))
+        for p in pending:
+            try:
+                event = json.loads(p.read_text(encoding="utf-8"))
+                if int(event.get("seq", 0)) > int(self._state.get("last_event_seq", 0)):
+                    self._apply_event(event)
+            except Exception:
+                continue
+
+    def _uncompacted_event_count(self) -> int:
+        return int(self._state.get("last_event_seq", 0)) - int(self._state.get("snapshot_event_seq", 0))
+
+    def _next_id(self, state: dict[str, Any], counter_name: str) -> int:
+        val = int(state["counters"].get(counter_name, 0)) + 1
+        state["counters"][counter_name] = val
+        return val
+
+    def ensure_ready(self, check_remote: bool = False) -> None:
+        """Guarantee initialized state (safe when serverless runtimes skip lifespan startup)."""
+        if not self._initialized:
+            self.init()
+            return
+        if check_remote and self.write_through and self.drive is not None:
+            # On Vercel, another warm lambda might have written newer events; check cheaply every 10s
+            if time.time() - self._last_pull_ts > 10.0:
+                with self._lock:
+                    try:
+                        event_files = self.drive.list_files("data/events")
+                        for ef in event_files:
+                            name = ef.get("name", "")
+                            m = re.match(r"^(\d+)_", name)
+                            seq_hint = int(m.group(1)) if m else 0
+                            if seq_hint and seq_hint <= int(self._state.get("last_event_seq", 0)):
+                                continue
+                            ev_bytes = self.drive.download_bytes(ef["id"])
+                            self._apply_event(json.loads(ev_bytes.decode("utf-8")))
+                        self._last_pull_ts = time.time()
+                    except Exception:
+                        pass
+
+    def flush_if_write_through(self) -> None:
+        """On serverless platforms (Vercel), flush immediately before returning HTTP response."""
+        if self.write_through and self.drive is not None:
+            self.sync_now(force_compact=False)
+
+    def _record_event(self, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Persist immutable event to temp cache immediately, apply in memory, wake/flush Drive sync."""
+        seq = int(self._state.get("last_event_seq", 0)) + 1
+        event = {
+            "seq": seq,
+            "event_id": uuid.uuid4().hex[:12],
+            "type": event_type,
+            "timestamp": utc_now_iso(),
+            "payload": payload,
+        }
+        ev_file = EVENTS_CACHE_DIR / f"{seq:08d}_{event['event_id']}.json"
+        if self.drive is not None:
+            _atomic_write_json(ev_file, event)
+        self._apply_event(event)
+        _atomic_write_json(STATE_CACHE_FILE, self._state)
+        if self.write_through and self.drive is not None:
+            self.sync_now(force_compact=False)
+        else:
+            self._sync_event.set()
+        return event
+
+    def _apply_event(self, event: dict[str, Any]) -> None:
+        seq = int(event["seq"])
+        if seq <= int(self._state.get("last_event_seq", 0)):
+            return
+        etype = event["type"]
+        p = event["payload"]
+        s = self._state
+
+        if etype == "update_settings":
+            s["settings"].update(p["updates"])
+
+        elif etype == "intake_committed":
+            for ent_key, id_field, item in p.get("new_entities", []):
+                s[ent_key][str(item[id_field])] = item
+            for prod in p.get("new_or_updated_products", []):
+                s["products"][str(prod["product_id"])] = prod
+            doc = p["doc"]
+            s["source_documents"][str(doc["doc_id"])] = doc
+            for img in p.get("images", []):
+                s["source_document_images"][str(img["image_id"])] = img
+            for line in p.get("lines", []):
+                s["source_document_items"][str(line["line_id"])] = line
+            for lot in p.get("lots", []):
+                s["stock_lots"][str(lot["lot_id"])] = lot
+            for mv in p.get("movements", []):
+                s["stock_movements"].append(mv)
+            # Update counters to max seen
+            for c_name, c_val in p.get("counters", {}).items():
+                s["counters"][c_name] = max(int(s["counters"].get(c_name, 0)), int(c_val))
+
+        elif etype == "stock_adjusted":
+            s["stock_movements"].append(p["movement"])
+            s["counters"]["movement_id"] = max(int(s["counters"]["movement_id"]), int(p["movement"]["movement_id"]))
+
+        elif etype == "sale_created":
+            for ent_key, id_field, item in p.get("new_entities", []):
+                s[ent_key][str(item[id_field])] = item
+            bill = p["bill"]
+            s["sale_bills"][str(bill["bill_id"])] = bill
+            for it in p.get("items", []):
+                s["sale_bill_items"][str(it["sale_item_id"])] = it
+            for mv in p.get("movements", []):
+                s["stock_movements"].append(mv)
+            for c_name, c_val in p.get("counters", {}).items():
+                s["counters"][c_name] = max(int(s["counters"].get(c_name, 0)), int(c_val))
+
+        elif etype == "sale_pdf_updated":
+            bid = str(p["bill_id"])
+            if bid in s["sale_bills"]:
+                s["sale_bills"][bid]["pdf_rel_path"] = p["pdf_rel_path"]
+                s["sale_bills"][bid]["updated_at"] = p["updated_at"]
+
+        elif etype == "payment_updated":
+            bid = str(p["bill_id"])
+            if bid in s["sale_bills"]:
+                b = s["sale_bills"][bid]
+                b["amount_paid"] = p["amount_paid"]
+                b["payment_status"] = p["payment_status"]
+                b["payment_notes"] = p["payment_notes"]
+                b["updated_at"] = p["updated_at"]
+
+        elif etype == "sale_voided":
+            bid = str(p["bill_id"])
+            if bid in s["sale_bills"]:
+                b = s["sale_bills"][bid]
+                b["is_void"] = 1
+                b["payment_status"] = "VOID"
+                b["void_reason"] = p["void_reason"]
+                b["updated_at"] = p["updated_at"]
+            for mv in p.get("movements", []):
+                s["stock_movements"].append(mv)
+            s["counters"]["movement_id"] = max(int(s["counters"]["movement_id"]), int(p["max_movement_id"]))
+
+        elif etype == "ai_usage_logged":
+            s["ai_usage_log"].append(p["entry"])
+            s["counters"]["usage_id"] = max(int(s["counters"]["usage_id"]), int(p["entry"]["usage_id"]))
+
+        s["last_event_seq"] = seq
+        s["updated_at"] = event["timestamp"]
+
+    # ---------- Background Google Drive Sync ----------
+
+    def queue_file_upload(self, local_path: Path, remote_folder: str, remote_name: str, mime_type: str = "") -> None:
+        """Queue a photo or PDF for background upload to Google Drive."""
+        if self.drive is None:
+            return
+        if not mime_type:
+            mime_type = mimetypes.guess_type(remote_name)[0] or "application/octet-stream"
+        with self._lock:
+            entry = {
+                "local_path": str(local_path),
+                "remote_folder": remote_folder,
+                "remote_name": remote_name,
+                "mime_type": mime_type,
+            }
+            # Avoid duplicate entries for the exact same remote file (e.g. re-rendered voided PDF)
+            self._pending_files = [
+                x for x in self._pending_files
+                if not (x["remote_folder"] == remote_folder and x["remote_name"] == remote_name)
+            ]
+            self._pending_files.append(entry)
+            self._save_pending_files_manifest()
+        self._sync_event.set()
+
+    def _sync_loop(self) -> None:
+        backoff = 1.0
+        while not self._stop_event.is_set():
+            self._sync_event.wait(timeout=SYNC_INTERVAL_SEC)
+            self._sync_event.clear()
+            if self._stop_event.is_set():
+                break
+            try:
+                did_work = self.sync_now(force_compact=False)
+                backoff = 1.0 if did_work or not self._last_error else backoff
+            except Exception as exc:
+                self._last_error = str(exc)
+                time.sleep(min(backoff, 30.0))
+                backoff = min(backoff * 2, 30.0)
+
+    def sync_now(self, force_compact: bool = False) -> bool:
+        """Upload all pending event JSONs & media files to Google Drive, compacting periodically."""
+        if self.drive is None:
+            return False
+        with self._lock:
+            if self._syncing:
+                return False
+            self._syncing = True
+        did_work = False
+        try:
+            # 1) Upload pending immutable event JSON files in strict sequence order
+            pending_events = sorted(EVENTS_CACHE_DIR.glob("*.json"))
+            for ev_path in pending_events:
+                data = ev_path.read_bytes()
+                self.drive.upload_bytes(
+                    name=ev_path.name,
+                    folder_rel_path="data/events",
+                    content=data,
+                    mime_type="application/json",
+                    overwrite=True,
+                )
+                ev_path.unlink(missing_ok=True)
+                with self._lock:
+                    self._total_events_synced += 1
+                did_work = True
+
+            # 2) Upload pending photos & PDFs
+            while True:
+                with self._lock:
+                    if not self._pending_files:
+                        break
+                    item = self._pending_files[0]
+                local_p = Path(item["local_path"])
+                if local_p.exists():
+                    self.drive.upload_file(
+                        local_path=local_p,
+                        folder_rel_path=item["remote_folder"],
+                        remote_name=item["remote_name"],
+                        mime_type=item["mime_type"],
+                        overwrite=True,
+                    )
+                    did_work = True
+                with self._lock:
+                    self._pending_files = self._pending_files[1:]
+                    self._save_pending_files_manifest()
+
+            # 3) Periodically compact events into snapshot.json for fast cold starts
+            with self._lock:
+                uncompacted = self._uncompacted_event_count()
+                need_compact = force_compact or uncompacted >= COMPACT_EVERY_N_EVENTS
+                if need_compact:
+                    snap_seq = int(self._state.get("last_event_seq", 0))
+                    snap_copy = copy.deepcopy(self._state)
+                    snap_copy["snapshot_event_seq"] = snap_seq
+                    snap_bytes = json.dumps(snap_copy, ensure_ascii=False).encode("utf-8")
+                else:
+                    snap_bytes = b""
+                    snap_seq = 0
+
+            if need_compact and snap_bytes:
+                self.drive.upload_bytes(
+                    name="snapshot.json",
+                    folder_rel_path="data",
+                    content=snap_bytes,
+                    mime_type="application/json",
+                    overwrite=True,
+                )
+                with self._lock:
+                    self._state["snapshot_event_seq"] = snap_seq
+                    _atomic_write_json(STATE_CACHE_FILE, self._state)
+                # Safely delete merged event files from Drive (never touch newer ones)
+                for ef in self.drive.list_files("data/events"):
+                    m = re.match(r"^(\d+)_", ef.get("name", ""))
+                    if m and int(m.group(1)) <= snap_seq:
+                        self.drive.delete_file(ef["id"])
+                did_work = True
+
+            with self._lock:
+                self._last_sync_at = utc_now_iso()
+                self._last_error = ""
+            return did_work
+        except Exception as exc:
+            with self._lock:
+                self._last_error = str(exc)
+            raise
+        finally:
+            with self._lock:
+                self._syncing = False
+
+    def fetch_remote_file_to_cache(self, local_dest: Path, remote_folder: str, remote_name: str) -> Path | None:
+        """If temp cache was wiped (e.g., cloud restart), transparently pull photo/PDF from Drive."""
+        if local_dest.exists():
+            return local_dest
+        if self.drive is None:
+            return None
+        meta = self.drive.find_file(remote_name, remote_folder)
+        if not meta:
+            return None
+        data = self.drive.download_bytes(meta["id"])
+        local_dest.parent.mkdir(parents=True, exist_ok=True)
+        local_dest.write_bytes(data)
+        return local_dest
+
+    def get_sync_status(self) -> dict[str, Any]:
+        with self._lock:
+            pending_ev = len(list(EVENTS_CACHE_DIR.glob("*.json"))) if self.drive is not None else 0
+            pending_f = len(self._pending_files)
+            if self.drive is None:
+                status = "local_only"
+            elif self._syncing:
+                status = "syncing"
+            elif self._last_error:
+                status = "error"
+            elif pending_ev > 0 or pending_f > 0:
+                status = "pending"
+            else:
+                status = "synced"
+            return {
+                "mode": self.mode,
+                "gdrive_connected": self.drive is not None,
+                "status": status,
+                "pending_events": pending_ev,
+                "pending_files": pending_f,
+                "last_event_seq": int(self._state.get("last_event_seq", 0)),
+                "snapshot_event_seq": int(self._state.get("snapshot_event_seq", 0)),
+                "total_events_synced": self._total_events_synced,
+                "last_sync_at": self._last_sync_at,
+                "last_error": self._last_error,
+            }
+
+    # ---------- Read Helpers ----------
+
+    def _lot_available(self, lot_id: int) -> float:
+        total = 0.0
+        for mv in self._state["stock_movements"]:
+            if int(mv["lot_id"]) == lot_id:
+                total += float(mv["qty_delta"])
+        return round_qty(total)
+
+    def _lot_balances_map(self) -> dict[int, float]:
+        bal: dict[int, float] = {}
+        for mv in self._state["stock_movements"]:
+            lid = int(mv["lot_id"])
+            bal[lid] = bal.get(lid, 0.0) + float(mv["qty_delta"])
+        return {k: round_qty(v) for k, v in bal.items()}
+
+    def get_settings(self) -> dict[str, str]:
+        with self._lock:
+            return dict(self._state["settings"])
+
+    def update_settings(self, updates: dict[str, str]) -> dict[str, str]:
+        allowed = {"business_name", "business_address", "business_phone", "payment_footer"}
+        clean = {k: str(v).strip() for k, v in updates.items() if k in allowed and v is not None}
+        with self._lock:
+            if clean:
+                self._record_event("update_settings", {"updates": clean})
+            return dict(self._state["settings"])
+
+    def get_meta(self) -> dict[str, Any]:
+        with self._lock:
+            s = self._state
+            return {
+                "companies": sorted(
+                    [{"company_id": c["company_id"], "name": c["name"], "phone": c.get("phone", "")} for c in s["companies"].values()],
+                    key=lambda x: x["name"].lower(),
+                ),
+                "parties": sorted(
+                    [{"party_id": p["party_id"], "name": p["name"], "phone": p.get("phone", "")} for p in s["parties"].values()],
+                    key=lambda x: x["name"].lower(),
+                ),
+                "doctors": sorted(
+                    [{"doctor_id": d["doctor_id"], "name": d["name"], "clinic_name": d.get("clinic_name", ""), "phone": d.get("phone", "")} for d in s["doctors"].values()],
+                    key=lambda x: x["name"].lower(),
+                ),
+                "products": sorted(
+                    [{"product_id": pr["product_id"], "canonical_name": pr["canonical_name"], "manufacturer": pr.get("manufacturer", ""), "pack_size": pr.get("pack_size", ""), "hsn_code": pr.get("hsn_code", "")} for pr in s["products"].values()],
+                    key=lambda x: x["canonical_name"].lower(),
+                ),
+                "settings": dict(s["settings"]),
+            }
+
+    def get_active_product_count(self) -> int:
+        with self._lock:
+            bal = self._lot_balances_map()
+            by_prod: dict[int, float] = {}
+            for lot in self._state["stock_lots"].values():
+                pid = int(lot["product_id"])
+                by_prod[pid] = by_prod.get(pid, 0.0) + bal.get(int(lot["lot_id"]), 0.0)
+            return sum(1 for q in by_prod.values() if q > 0)
+
+    def _find_or_prepare_entity(
+        self,
+        table_key: str,
+        id_col: str,
+        name: str,
+        phone: str = "",
+        extra_col: str = "",
+        extra_val: str = "",
+        staged_entities: list[tuple[str, str, dict[str, Any]]] | None = None,
+        temp_counters: dict[str, int] | None = None,
+    ) -> int:
+        clean = re.sub(r"\s+", " ", (name or "").strip())
+        if not clean:
+            raise ValueError(f"{table_key} name cannot be empty")
+        norm = normalize_text(clean)
+        for existing in self._state[table_key].values():
+            if existing.get("normalized_name") == norm:
+                return int(existing[id_col])
+        if staged_entities:
+            for tk, ic, ent in staged_entities:
+                if tk == table_key and ent.get("normalized_name") == norm:
+                    return int(ent[ic])
+        assert temp_counters is not None
+        temp_counters[id_col] += 1
+        new_id = temp_counters[id_col]
+        rec: dict[str, Any] = {
+            id_col: new_id,
+            "name": clean,
+            "normalized_name": norm,
+            "phone": phone.strip(),
+            "gstin": "",
+            "address": "",
+            "notes": "",
+            "created_at": utc_now_iso(),
+        }
+        if extra_col:
+            rec[extra_col] = extra_val.strip()
+        if staged_entities is not None:
+            staged_entities.append((table_key, id_col, rec))
+        return new_id
+
+    def _find_or_prepare_product(
+        self,
+        name: str,
+        manufacturer: str,
+        hsn_code: str,
+        pack_size: str,
+        matched_product_id: int | None,
+        staged_products: dict[int, dict[str, Any]],
+        temp_counters: dict[str, int],
+    ) -> int:
+        clean = re.sub(r"\s+", " ", (name or "").strip())
+        if not clean:
+            raise ValueError("Product name cannot be empty")
+        norm = normalize_text(clean)
+        now = utc_now_iso()
+
+        def _get_existing(pid: int) -> dict[str, Any] | None:
+            return staged_products.get(pid) or self._state["products"].get(str(pid))
+
+        if matched_product_id and (ex := _get_existing(int(matched_product_id))):
+            prod = copy.deepcopy(ex)
+            aliases = list(prod.get("aliases") or [])
+            if norm != prod["normalized_name"] and clean not in aliases:
+                aliases.append(clean)
+                prod["aliases"] = aliases
+                prod["updated_at"] = now
+                staged_products[int(prod["product_id"])] = prod
+            return int(prod["product_id"])
+
+        # Search existing + staged products by normalized name or alias
+        all_candidates = list(self._state["products"].values()) + list(staged_products.values())
+        for ex in all_candidates:
+            aliases = [normalize_text(a) for a in (ex.get("aliases") or [])]
+            if ex["normalized_name"] == norm or norm in aliases:
+                prod = copy.deepcopy(ex)
+                changed = False
+                if not prod.get("manufacturer") and manufacturer.strip():
+                    prod["manufacturer"] = manufacturer.strip(); changed = True
+                if not prod.get("hsn_code") and hsn_code.strip():
+                    prod["hsn_code"] = hsn_code.strip(); changed = True
+                if not prod.get("pack_size") and pack_size.strip():
+                    prod["pack_size"] = pack_size.strip(); changed = True
+                if changed:
+                    prod["updated_at"] = now
+                    staged_products[int(prod["product_id"])] = prod
+                return int(prod["product_id"])
+
+        temp_counters["product_id"] += 1
+        pid = temp_counters["product_id"]
+        staged_products[pid] = {
+            "product_id": pid,
+            "canonical_name": clean,
+            "normalized_name": norm,
+            "manufacturer": manufacturer.strip(),
+            "hsn_code": hsn_code.strip(),
+            "pack_size": pack_size.strip(),
+            "category": "",
+            "aliases": [],
+            "created_at": now,
+            "updated_at": now,
+        }
+        return pid
+
+    def check_duplicate_source_doc(self, company_name: str, bill_no: str, bill_date: str) -> list[dict[str, Any]]:
+        clean_no = (bill_no or "").strip().lower()
+        if not clean_no:
+            return []
+        cn = (company_name or "").strip().lower()
+        bd = (bill_date or "").strip()
+        with self._lock:
+            out: list[dict[str, Any]] = []
+            for sd in self._state["source_documents"].values():
+                if (sd.get("bill_no") or "").strip().lower() != clean_no:
+                    continue
+                comp = self._state["companies"].get(str(sd.get("company_id")), {})
+                cname = (comp.get("name") or sd.get("company_name_raw") or "").strip()
+                if cn and cname.lower() != cn:
+                    continue
+                if bd and (sd.get("bill_date") or "").strip() != bd:
+                    continue
+                party = self._state["parties"].get(str(sd.get("party_id")), {})
+                out.append(
+                    {
+                        "doc_id": sd["doc_id"],
+                        "bill_no": sd.get("bill_no", ""),
+                        "bill_date": sd.get("bill_date", ""),
+                        "grand_total": sd.get("grand_total", 0),
+                        "created_at": sd.get("created_at", ""),
+                        "company_name": cname,
+                        "party_name": party.get("name") or sd.get("party_name_raw") or "",
+                    }
+                )
+            out.sort(key=lambda x: x["doc_id"], reverse=True)
+            return out
+
+    def commit_intake(self, payload: dict[str, Any], images_meta: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        with self._lock:
+            now = utc_now_iso()
+            party_name = (payload.get("party_name") or "").strip()
+            if not party_name:
+                raise ValueError("Party name is required.")
+            company_name = (payload.get("company_name") or "").strip()
+            items = payload.get("items") or []
+            if not items:
+                raise ValueError("At least one item line is required.")
+
+            tc = dict(self._state["counters"])
+            staged_entities: list[tuple[str, str, dict[str, Any]]] = []
+            staged_products: dict[int, dict[str, Any]] = {}
+
+            party_id = self._find_or_prepare_entity("parties", "party_id", party_name, staged_entities=staged_entities, temp_counters=tc)
+            company_id = (
+                self._find_or_prepare_entity("companies", "company_id", company_name, staged_entities=staged_entities, temp_counters=tc)
+                if company_name
+                else None
+            )
+
+            extra_fields = payload.get("extra_fields") or {}
+            if isinstance(extra_fields, str):
+                try:
+                    extra_fields = json.loads(extra_fields)
+                except Exception:
+                    extra_fields = {"raw": extra_fields}
+
+            raw_ai = payload.get("raw_ai_json") or ""
+            if isinstance(raw_ai, (dict, list)):
+                raw_ai = json.dumps(raw_ai, ensure_ascii=False)
+
+            tc["doc_id"] += 1
+            doc_id = tc["doc_id"]
+            doc = {
+                "doc_id": doc_id,
+                "company_id": company_id,
+                "party_id": party_id,
+                "company_name_raw": company_name,
+                "party_name_raw": party_name,
+                "bill_no": (payload.get("bill_no") or "").strip(),
+                "bill_date": (payload.get("bill_date") or date.today().isoformat()).strip(),
+                "document_type": (payload.get("document_type") or "mixed").strip(),
+                "entry_mode": (payload.get("entry_mode") or "MANUAL").strip().upper(),
+                "ai_provider": (payload.get("ai_provider") or "").strip(),
+                "ai_model": (payload.get("ai_model") or "").strip(),
+                "subtotal": round_money(payload.get("subtotal")),
+                "discount_total": round_money(payload.get("discount_total")),
+                "tax_total": round_money(payload.get("tax_total")),
+                "grand_total": round_money(payload.get("grand_total")),
+                "notes": (payload.get("notes") or "").strip(),
+                "raw_ai_json": raw_ai,
+                "extra_fields": extra_fields,
+                "created_at": now,
+            }
+
+            images_out: list[dict[str, Any]] = []
+            for img in images_meta or []:
+                tc["image_id"] += 1
+                images_out.append(
+                    {
+                        "image_id": tc["image_id"],
+                        "doc_id": doc_id,
+                        "original_filename": img.get("original_filename", "image.jpg"),
+                        "stored_rel_path": img["stored_rel_path"],
+                        "content_type": img.get("content_type", "image/jpeg"),
+                        "size_bytes": int(img.get("size_bytes", 0)),
+                        "created_at": now,
+                    }
+                )
+
+            lines_out: list[dict[str, Any]] = []
+            lots_by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
+            movements_out: list[dict[str, Any]] = []
+            created_summary: list[dict[str, Any]] = []
+            computed_total = 0.0
+
+            for item in items:
+                product_name = (item.get("product_name") or "").strip()
+                if not product_name:
+                    raise ValueError("Every item line must have a product name.")
+                qty = round_qty(item.get("qty"))
+                free_qty = round_qty(item.get("free_qty"))
+                total_units = round_qty(qty + free_qty)
+                if total_units <= 0:
+                    raise ValueError(f"Item '{product_name}' must have quantity > 0.")
+
+                manufacturer = (item.get("manufacturer") or company_name).strip()
+                hsn_code = (item.get("hsn_code") or "").strip()
+                pack_size = (item.get("pack_size") or "").strip()
+                batch_no = normalize_batch(item.get("batch_no"))
+                expiry_raw = (item.get("expiry_date") or item.get("expiry_raw") or "").strip()
+                expiry_norm = normalize_expiry(expiry_raw)
+                purchase_rate = round_money(item.get("purchase_rate"))
+                mrp = round_money(item.get("mrp"))
+                sale_rate = round_money(item.get("sale_rate"))
+                if sale_rate <= 0:
+                    sale_rate = mrp if mrp > 0 else purchase_rate
+                discount_pct = round_money(item.get("discount_pct"))
+                gst_pct = round_money(item.get("gst_pct"))
+                line_total = round_money(item.get("line_total"))
+                if line_total <= 0 and qty > 0 and purchase_rate > 0:
+                    line_total = round_money(qty * purchase_rate * (1 - discount_pct / 100.0) * (1 + gst_pct / 100.0))
+                computed_total += line_total
+
+                item_extra = item.get("extra_fields") or {}
+                if isinstance(item_extra, str):
+                    try:
+                        item_extra = json.loads(item_extra)
+                    except Exception:
+                        item_extra = {"raw": item_extra}
+
+                product_id = self._find_or_prepare_product(
+                    name=product_name,
+                    manufacturer=manufacturer,
+                    hsn_code=hsn_code,
+                    pack_size=pack_size,
+                    matched_product_id=item.get("matched_product_id"),
+                    staged_products=staged_products,
+                    temp_counters=tc,
+                )
+
+                tc["line_id"] += 1
+                line_id = tc["line_id"]
+                lines_out.append(
+                    {
+                        "line_id": line_id,
+                        "doc_id": doc_id,
+                        "product_id": product_id,
+                        "product_name_raw": product_name,
+                        "manufacturer_raw": manufacturer,
+                        "hsn_code": hsn_code,
+                        "pack_size": pack_size,
+                        "batch_no": batch_no,
+                        "expiry_raw": expiry_raw,
+                        "expiry_norm": expiry_norm,
+                        "qty": qty,
+                        "free_qty": free_qty,
+                        "mrp": mrp,
+                        "purchase_rate": purchase_rate,
+                        "sale_rate": sale_rate,
+                        "discount_pct": discount_pct,
+                        "gst_pct": gst_pct,
+                        "line_total": line_total,
+                        "extra_fields": item_extra,
+                        "created_at": now,
+                    }
+                )
+
+                lot_key = (product_id, party_id, batch_no, expiry_norm, purchase_rate, mrp, doc_id)
+                if lot_key in lots_by_key:
+                    lot = lots_by_key[lot_key]
+                    lot["initial_qty"] = round_qty(lot["initial_qty"] + qty)
+                    lot["free_qty"] = round_qty(lot["free_qty"] + free_qty)
+                    lot_id = int(lot["lot_id"])
+                else:
+                    tc["lot_id"] += 1
+                    lot_id = tc["lot_id"]
+                    lots_by_key[lot_key] = {
+                        "lot_id": lot_id,
+                        "product_id": product_id,
+                        "party_id": party_id,
+                        "company_id": company_id,
+                        "source_doc_id": doc_id,
+                        "source_line_id": line_id,
+                        "batch_no": batch_no,
+                        "expiry_raw": expiry_raw,
+                        "expiry_norm": expiry_norm,
+                        "purchase_rate": purchase_rate,
+                        "mrp": mrp,
+                        "sale_rate": sale_rate,
+                        "discount_pct": discount_pct,
+                        "gst_pct": gst_pct,
+                        "pack_size": pack_size,
+                        "hsn_code": hsn_code,
+                        "initial_qty": qty,
+                        "free_qty": free_qty,
+                        "extra_fields": item_extra,
+                        "created_at": now,
+                    }
+
+                tc["movement_id"] += 1
+                movements_out.append(
+                    {
+                        "movement_id": tc["movement_id"],
+                        "lot_id": lot_id,
+                        "movement_type": "IN",
+                        "qty_delta": total_units,
+                        "source_doc_id": doc_id,
+                        "sale_bill_id": None,
+                        "reason": f"Intake #{doc_id} ({doc['entry_mode']})",
+                        "created_at": now,
+                    }
+                )
+                created_summary.append(
+                    {
+                        "lot_id": lot_id,
+                        "product_id": product_id,
+                        "product_name": product_name,
+                        "batch_no": batch_no,
+                        "expiry_norm": expiry_norm,
+                        "qty_added": total_units,
+                    }
+                )
+
+            if doc["grand_total"] <= 0 and computed_total > 0:
+                doc["grand_total"] = round_money(computed_total)
+                if doc["subtotal"] <= 0:
+                    doc["subtotal"] = round_money(computed_total)
+
+            self._record_event(
+                "intake_committed",
+                {
+                    "new_entities": staged_entities,
+                    "new_or_updated_products": list(staged_products.values()),
+                    "doc": doc,
+                    "images": images_out,
+                    "lines": lines_out,
+                    "lots": list(lots_by_key.values()),
+                    "movements": movements_out,
+                    "counters": tc,
+                },
+            )
+
+        # Queue promoted photo uploads (flushed synchronously on Vercel, background thread locally)
+        for img in images_meta or []:
+            rel = img["stored_rel_path"]
+            local_p = UPLOADS_DIR / rel
+            parts = rel.split("/", 1)
+            remote_folder = f"photos/{parts[0]}" if len(parts) == 2 else "photos"
+            remote_name = parts[1] if len(parts) == 2 else parts[0]
+            self.queue_file_upload(local_p, remote_folder, remote_name, img.get("content_type", "image/jpeg"))
+        self.flush_if_write_through()
+
+        return {
+            "doc_id": doc_id,
+            "party_id": party_id,
+            "company_id": company_id,
+            "lots_created": len(created_summary),
+            "items": created_summary,
+        }
+
+    def list_source_documents(self) -> list[dict[str, Any]]:
+        with self._lock:
+            s = self._state
+            item_counts: dict[int, int] = {}
+            for li in s["source_document_items"].values():
+                did = int(li["doc_id"])
+                item_counts[did] = item_counts.get(did, 0) + 1
+            img_counts: dict[int, int] = {}
+            for im in s["source_document_images"].values():
+                did = int(im["doc_id"])
+                img_counts[did] = img_counts.get(did, 0) + 1
+            docs = []
+            for sd in s["source_documents"].values():
+                did = int(sd["doc_id"])
+                comp = s["companies"].get(str(sd.get("company_id")), {})
+                party = s["parties"].get(str(sd.get("party_id")), {})
+                docs.append(
+                    {
+                        "doc_id": did,
+                        "bill_no": sd.get("bill_no", ""),
+                        "bill_date": sd.get("bill_date", ""),
+                        "document_type": sd.get("document_type", ""),
+                        "entry_mode": sd.get("entry_mode", "MANUAL"),
+                        "ai_provider": sd.get("ai_provider", ""),
+                        "ai_model": sd.get("ai_model", ""),
+                        "grand_total": sd.get("grand_total", 0),
+                        "created_at": sd.get("created_at", ""),
+                        "company_name": comp.get("name") or sd.get("company_name_raw") or "",
+                        "party_name": party.get("name") or sd.get("party_name_raw") or "",
+                        "item_count": item_counts.get(did, 0),
+                        "image_count": img_counts.get(did, 0),
+                    }
+                )
+            docs.sort(key=lambda x: x["doc_id"], reverse=True)
+            return docs
+
+    def get_source_document(self, doc_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            s = self._state
+            sd = s["source_documents"].get(str(doc_id))
+            if not sd:
+                return None
+            out = copy.deepcopy(sd)
+            comp = s["companies"].get(str(sd.get("company_id")), {})
+            party = s["parties"].get(str(sd.get("party_id")), {})
+            out["company_name"] = comp.get("name") or sd.get("company_name_raw") or ""
+            out["party_name"] = party.get("name") or sd.get("party_name_raw") or ""
+            out["items"] = sorted(
+                [copy.deepcopy(li) for li in s["source_document_items"].values() if int(li["doc_id"]) == doc_id],
+                key=lambda x: x["line_id"],
+            )
+            out["images"] = sorted(
+                [copy.deepcopy(im) for im in s["source_document_images"].values() if int(im["doc_id"]) == doc_id],
+                key=lambda x: x["image_id"],
+            )
+            return out
+
+    def list_grouped_inventory(
+        self, party_id: int | None = None, search: str = "", include_zero: bool = False
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            s = self._state
+            bal = self._lot_balances_map()
+            img_counts: dict[int, int] = {}
+            for im in s["source_document_images"].values():
+                did = int(im["doc_id"])
+                img_counts[did] = img_counts.get(did, 0) + 1
+            q = search.strip().lower()
+
+            grouped: dict[int, dict[str, Any]] = {}
+            sorted_lots = sorted(
+                s["stock_lots"].values(),
+                key=lambda l: (
+                    (s["products"].get(str(l["product_id"]), {}).get("canonical_name") or "").lower(),
+                    l["expiry_norm"] or "9999-99",
+                    float(l["purchase_rate"] or 0),
+                    int(l["lot_id"]),
+                ),
+            )
+            for l in sorted_lots:
+                if party_id and int(l["party_id"]) != int(party_id):
+                    continue
+                avail = bal.get(int(l["lot_id"]), 0.0)
+                if not include_zero and avail <= 0:
+                    continue
+                prod = s["products"].get(str(l["product_id"]), {})
+                party = s["parties"].get(str(l["party_id"]), {})
+                sd = s["source_documents"].get(str(l["source_doc_id"]), {})
+                comp = s["companies"].get(str(l.get("company_id")), {})
+                cname = comp.get("name") or sd.get("company_name_raw") or ""
+                if q:
+                    haystack = " ".join(
+                        [
+                            prod.get("canonical_name", ""),
+                            prod.get("manufacturer", ""),
+                            l.get("batch_no", ""),
+                            sd.get("bill_no", ""),
+                            cname,
+                        ]
+                    ).lower()
+                    if q not in haystack:
+                        continue
+
+                pid = int(l["product_id"])
+                if pid not in grouped:
+                    grouped[pid] = {
+                        "product_id": pid,
+                        "canonical_name": prod.get("canonical_name", ""),
+                        "manufacturer": prod.get("manufacturer", ""),
+                        "hsn_code": l.get("hsn_code") or prod.get("hsn_code", ""),
+                        "pack_size": l.get("pack_size") or prod.get("pack_size", ""),
+                        "category": prod.get("category", ""),
+                        "total_available_qty": 0.0,
+                        "variant_count": 0,
+                        "total_stock_value": 0.0,
+                        "lots": [],
+                    }
+                lot_val = round_money(avail * float(l.get("purchase_rate") or 0))
+                grouped[pid]["total_available_qty"] = round_qty(grouped[pid]["total_available_qty"] + avail)
+                grouped[pid]["variant_count"] += 1
+                grouped[pid]["total_stock_value"] = round_money(grouped[pid]["total_stock_value"] + lot_val)
+                grouped[pid]["lots"].append(
+                    {
+                        "lot_id": int(l["lot_id"]),
+                        "product_id": pid,
+                        "party_id": int(l["party_id"]),
+                        "party_name": party.get("name", ""),
+                        "company_name": cname,
+                        "source_doc_id": int(l["source_doc_id"]),
+                        "source_bill_no": sd.get("bill_no", ""),
+                        "source_bill_date": sd.get("bill_date", ""),
+                        "source_entry_mode": sd.get("entry_mode", "MANUAL"),
+                        "source_document_type": sd.get("document_type", ""),
+                        "image_count": img_counts.get(int(l["source_doc_id"]), 0),
+                        "batch_no": l.get("batch_no", ""),
+                        "expiry_raw": l.get("expiry_raw", ""),
+                        "expiry_norm": l.get("expiry_norm", ""),
+                        "expiry_status": expiry_status(l.get("expiry_norm", "")),
+                        "purchase_rate": round_money(l.get("purchase_rate")),
+                        "mrp": round_money(l.get("mrp")),
+                        "sale_rate": round_money(l.get("sale_rate")),
+                        "discount_pct": round_money(l.get("discount_pct")),
+                        "gst_pct": round_money(l.get("gst_pct")),
+                        "pack_size": l.get("pack_size", ""),
+                        "hsn_code": l.get("hsn_code", ""),
+                        "initial_qty": round_qty(l.get("initial_qty")),
+                        "free_qty": round_qty(l.get("free_qty")),
+                        "available_qty": avail,
+                        "stock_value": lot_val,
+                        "extra_fields": copy.deepcopy(l.get("extra_fields") or {}),
+                        "created_at": l.get("created_at", ""),
+                    }
+                )
+            return list(grouped.values())
+
+    def get_lot_trace(self, lot_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            s = self._state
+            lot = s["stock_lots"].get(str(lot_id))
+            if not lot:
+                return None
+            prod = s["products"].get(str(lot["product_id"]), {})
+            party = s["parties"].get(str(lot["party_id"]), {})
+            sd = s["source_documents"].get(str(lot["source_doc_id"]), {})
+            comp = s["companies"].get(str(lot.get("company_id")), {})
+            images = sorted(
+                [copy.deepcopy(im) for im in s["source_document_images"].values() if int(im["doc_id"]) == int(lot["source_doc_id"])],
+                key=lambda x: x["image_id"],
+            )
+            movements = []
+            for m in s["stock_movements"]:
+                if int(m["lot_id"]) == lot_id:
+                    mc = copy.deepcopy(m)
+                    sb = s["sale_bills"].get(str(m.get("sale_bill_id")), {}) if m.get("sale_bill_id") else {}
+                    doc_ent = s["doctors"].get(str(sb.get("doctor_id")), {}) if sb else {}
+                    mc["sale_bill_number"] = sb.get("bill_number")
+                    mc["doctor_name"] = doc_ent.get("name")
+                    movements.append(mc)
+            sales = []
+            for si in s["sale_bill_items"].values():
+                if int(si["lot_id"]) == lot_id:
+                    sb = s["sale_bills"].get(str(si["bill_id"]), {})
+                    doc_ent = s["doctors"].get(str(sb.get("doctor_id")), {})
+                    sales.append(
+                        {
+                            "bill_id": sb.get("bill_id"),
+                            "bill_number": sb.get("bill_number"),
+                            "bill_date": sb.get("bill_date"),
+                            "payment_status": sb.get("payment_status"),
+                            "is_void": sb.get("is_void", 0),
+                            "doctor_name": doc_ent.get("name", ""),
+                            "qty": si.get("qty", 0),
+                            "rate": si.get("rate", 0),
+                            "line_total": si.get("line_total", 0),
+                        }
+                    )
+            sales.sort(key=lambda x: x["bill_id"] or 0, reverse=True)
+            return {
+                "lot": {
+                    "lot_id": int(lot["lot_id"]),
+                    "product_id": int(lot["product_id"]),
+                    "product_name": prod.get("canonical_name", ""),
+                    "manufacturer": prod.get("manufacturer", ""),
+                    "party_name": party.get("name", ""),
+                    "batch_no": lot.get("batch_no", ""),
+                    "expiry_raw": lot.get("expiry_raw", ""),
+                    "expiry_norm": lot.get("expiry_norm", ""),
+                    "expiry_status": expiry_status(lot.get("expiry_norm", "")),
+                    "purchase_rate": round_money(lot.get("purchase_rate")),
+                    "mrp": round_money(lot.get("mrp")),
+                    "sale_rate": round_money(lot.get("sale_rate")),
+                    "discount_pct": round_money(lot.get("discount_pct")),
+                    "gst_pct": round_money(lot.get("gst_pct")),
+                    "pack_size": lot.get("pack_size", ""),
+                    "hsn_code": lot.get("hsn_code", ""),
+                    "initial_qty": round_qty(lot.get("initial_qty")),
+                    "free_qty": round_qty(lot.get("free_qty")),
+                    "available_qty": self._lot_available(lot_id),
+                    "extra_fields": copy.deepcopy(lot.get("extra_fields") or {}),
+                },
+                "origin_document": {
+                    "doc_id": int(lot["source_doc_id"]),
+                    "company_name": comp.get("name") or sd.get("company_name_raw") or "",
+                    "party_name": party.get("name", ""),
+                    "bill_no": sd.get("bill_no", ""),
+                    "bill_date": sd.get("bill_date", ""),
+                    "document_type": sd.get("document_type", ""),
+                    "entry_mode": sd.get("entry_mode", "MANUAL"),
+                    "ai_provider": sd.get("ai_provider", ""),
+                    "ai_model": sd.get("ai_model", ""),
+                    "grand_total": round_money(sd.get("grand_total")),
+                    "notes": sd.get("notes", ""),
+                    "extra_fields": copy.deepcopy(sd.get("extra_fields") or {}),
+                    "created_at": sd.get("created_at", ""),
+                    "images": images,
+                },
+                "forward_sales": sales,
+                "movements": movements,
+            }
+
+    def adjust_lot_stock(self, lot_id: int, qty_delta: float, reason: str) -> dict[str, Any]:
+        delta = round_qty(qty_delta)
+        if delta == 0:
+            raise ValueError("Adjustment quantity cannot be zero.")
+        clean_reason = (reason or "").strip()
+        if not clean_reason:
+            raise ValueError("A reason is required for stock adjustments.")
+        with self._lock:
+            if str(lot_id) not in self._state["stock_lots"]:
+                raise ValueError("Stock lot not found.")
+            avail = self._lot_available(lot_id)
+            new_avail = round_qty(avail + delta)
+            if new_avail < 0:
+                raise ValueError(f"Cannot reduce stock below 0 (current available: {avail}).")
+            mv_id = int(self._state["counters"]["movement_id"]) + 1
+            mv = {
+                "movement_id": mv_id,
+                "lot_id": lot_id,
+                "movement_type": "ADJUST",
+                "qty_delta": delta,
+                "source_doc_id": None,
+                "sale_bill_id": None,
+                "reason": clean_reason,
+                "created_at": utc_now_iso(),
+            }
+            self._record_event("stock_adjusted", {"movement": mv})
+            return {"lot_id": lot_id, "available_qty": new_avail, "qty_delta": delta}
+
+    def create_sale_bill(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            now = utc_now_iso()
+            tc = dict(self._state["counters"])
+            staged_entities: list[tuple[str, str, dict[str, Any]]] = []
+
+            party_id = payload.get("party_id")
+            party_name = (payload.get("party_name") or "").strip()
+            if not party_id and party_name:
+                party_id = self._find_or_prepare_entity("parties", "party_id", party_name, staged_entities=staged_entities, temp_counters=tc)
+            if not party_id:
+                raise ValueError("Party is required.")
+            party_id = int(party_id)
+
+            doctor_id = payload.get("doctor_id")
+            doctor_name = (payload.get("doctor_name") or "").strip()
+            if not doctor_id and doctor_name:
+                doctor_id = self._find_or_prepare_entity(
+                    "doctors",
+                    "doctor_id",
+                    doctor_name,
+                    phone=payload.get("doctor_phone") or "",
+                    extra_col="clinic_name",
+                    extra_val=payload.get("doctor_clinic") or "",
+                    staged_entities=staged_entities,
+                    temp_counters=tc,
+                )
+            if not doctor_id:
+                raise ValueError("Doctor name is required.")
+            doctor_id = int(doctor_id)
+
+            items = payload.get("items") or []
+            if not items:
+                raise ValueError("Add at least one item to the Estimated Bill.")
+
+            bal = self._lot_balances_map()
+            validated_lines: list[dict[str, Any]] = []
+            subtotal = discount_total = tax_total = 0.0
+
+            for it in items:
+                lot_id = int(it["lot_id"])
+                qty = round_qty(it.get("qty"))
+                if qty <= 0:
+                    raise ValueError("Sale quantity must be greater than zero.")
+                lot = self._state["stock_lots"].get(str(lot_id))
+                if not lot:
+                    raise ValueError(f"Stock lot #{lot_id} not found.")
+                prod = self._state["products"].get(str(lot["product_id"]), {})
+                if int(lot["party_id"]) != party_id:
+                    raise ValueError(f"Lot #{lot_id} ({prod.get('canonical_name', '')}) does not belong to selected party.")
+                avail = bal.get(lot_id, 0.0)
+                if qty > avail:
+                    raise ValueError(
+                        f"Insufficient stock for {prod.get('canonical_name', '')} (Batch {lot.get('batch_no') or '-'}): available {avail}, requested {qty}."
+                    )
+                bal[lot_id] = round_qty(avail - qty)
+
+                rate = round_money(it.get("rate"), default=float(lot.get("sale_rate") or lot.get("mrp") or lot.get("purchase_rate") or 0))
+                disc = max(min(round_money(it.get("discount_pct")), 100.0), 0.0)
+                gst = max(round_money(it.get("gst_pct")), 0.0)
+                gross = qty * rate
+                d_amt = gross * (disc / 100.0)
+                taxable = gross - d_amt
+                t_amt = taxable * (gst / 100.0)
+                line_total = round_money(taxable + t_amt)
+                subtotal += gross; discount_total += d_amt; tax_total += t_amt
+
+                tc["sale_item_id"] += 1
+                validated_lines.append(
+                    {
+                        "sale_item_id": tc["sale_item_id"],
+                        "lot_id": lot_id,
+                        "product_id": int(lot["product_id"]),
+                        "product_name_snapshot": prod.get("canonical_name", ""),
+                        "batch_no_snapshot": lot.get("batch_no", ""),
+                        "expiry_snapshot": lot.get("expiry_norm") or lot.get("expiry_raw") or "",
+                        "mrp_snapshot": round_money(lot.get("mrp")),
+                        "qty": qty,
+                        "rate": rate,
+                        "discount_pct": disc,
+                        "gst_pct": gst,
+                        "line_total": line_total,
+                    }
+                )
+
+            net_total = round_money(subtotal - discount_total + tax_total)
+            amount_paid = max(round_money(payload.get("amount_paid")), 0.0)
+            if amount_paid >= net_total and net_total > 0:
+                status = "PAID"; amount_paid = net_total
+            elif amount_paid > 0:
+                status = "PARTIAL"
+            else:
+                status = "UNPAID"
+
+            tc["bill_id"] += 1
+            bill_id = tc["bill_id"]
+            tc["bill_number"] += 1
+            bill_number = f"EB-{date.today().year}-{tc['bill_number']:04d}"
+
+            bill = {
+                "bill_id": bill_id,
+                "bill_number": bill_number,
+                "bill_title": "ESTIMATED BILL",
+                "party_id": party_id,
+                "doctor_id": doctor_id,
+                "bill_date": (payload.get("bill_date") or date.today().isoformat()).strip(),
+                "subtotal": round_money(subtotal),
+                "discount_total": round_money(discount_total),
+                "tax_total": round_money(tax_total),
+                "net_total": net_total,
+                "amount_paid": round_money(amount_paid),
+                "payment_status": status,
+                "payment_notes": "",
+                "notes": (payload.get("notes") or "").strip(),
+                "is_void": 0,
+                "void_reason": "",
+                "pdf_rel_path": "",
+                "created_at": now,
+                "updated_at": now,
+            }
+
+            movements_out = []
+            for line in validated_lines:
+                line["bill_id"] = bill_id
+                tc["movement_id"] += 1
+                movements_out.append(
+                    {
+                        "movement_id": tc["movement_id"],
+                        "lot_id": line["lot_id"],
+                        "movement_type": "OUT",
+                        "qty_delta": -line["qty"],
+                        "source_doc_id": None,
+                        "sale_bill_id": bill_id,
+                        "reason": f"Sold on {bill_number}",
+                        "created_at": now,
+                    }
+                )
+
+            self._record_event(
+                "sale_created",
+                {
+                    "new_entities": staged_entities,
+                    "bill": bill,
+                    "items": validated_lines,
+                    "movements": movements_out,
+                    "counters": tc,
+                },
+            )
+            return self.get_sale_bill(bill_id)
+
+    def set_sale_pdf(self, bill_id: int, pdf_path: Path) -> None:
+        self.queue_file_upload(pdf_path, "bills", pdf_path.name, "application/pdf")
+        with self._lock:
+            self._record_event(
+                "sale_pdf_updated",
+                {"bill_id": bill_id, "pdf_rel_path": pdf_path.name, "updated_at": utc_now_iso()},
+            )
+        self.flush_if_write_through()
+
+    def get_sale_bill(self, bill_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            s = self._state
+            b = s["sale_bills"].get(str(bill_id))
+            if not b:
+                return None
+            out = copy.deepcopy(b)
+            party = s["parties"].get(str(b["party_id"]), {})
+            doc = s["doctors"].get(str(b["doctor_id"]), {})
+            out["party_name"] = party.get("name", "")
+            out["party_phone"] = party.get("phone", "")
+            out["party_address"] = party.get("address", "")
+            out["doctor_name"] = doc.get("name", "")
+            out["doctor_clinic"] = doc.get("clinic_name", "")
+            out["doctor_phone"] = doc.get("phone", "")
+            out["doctor_address"] = doc.get("address", "")
+            out["balance_due"] = round_money(max(float(out["net_total"]) - float(out["amount_paid"]), 0.0)) if not out.get("is_void") else 0.0
+
+            items = []
+            for si in sorted(s["sale_bill_items"].values(), key=lambda x: x["sale_item_id"]):
+                if int(si["bill_id"]) != bill_id:
+                    continue
+                sic = copy.deepcopy(si)
+                lot = s["stock_lots"].get(str(si["lot_id"]), {})
+                sd = s["source_documents"].get(str(lot.get("source_doc_id")), {})
+                comp = s["companies"].get(str(lot.get("company_id")), {})
+                sic["source_doc_id"] = lot.get("source_doc_id")
+                sic["source_bill_no"] = sd.get("bill_no", "")
+                sic["source_company_name"] = comp.get("name") or sd.get("company_name_raw") or ""
+                items.append(sic)
+            out["items"] = items
+            return out
+
+    def list_sale_bills(
+        self,
+        party_id: int | None = None,
+        doctor_id: int | None = None,
+        status: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        search: str = "",
+    ) -> dict[str, Any]:
+        with self._lock:
+            s = self._state
+            counts: dict[int, int] = {}
+            for si in s["sale_bill_items"].values():
+                bid = int(si["bill_id"])
+                counts[bid] = counts.get(bid, 0) + 1
+            st_filter = status.strip().upper()
+            q = search.strip().lower()
+
+            bills = []
+            total_billed = total_paid = total_due = 0.0
+            for b in sorted(s["sale_bills"].values(), key=lambda x: int(x["bill_id"]), reverse=True):
+                if party_id and int(b["party_id"]) != int(party_id):
+                    continue
+                if doctor_id and int(b["doctor_id"]) != int(doctor_id):
+                    continue
+                if st_filter and b.get("payment_status", "").upper() != st_filter:
+                    continue
+                if date_from and b.get("bill_date", "") < date_from:
+                    continue
+                if date_to and b.get("bill_date", "") > date_to:
+                    continue
+                party = s["parties"].get(str(b["party_id"]), {})
+                doc = s["doctors"].get(str(b["doctor_id"]), {})
+                if q:
+                    hay = " ".join([b.get("bill_number", ""), party.get("name", ""), doc.get("name", ""), doc.get("clinic_name", "")]).lower()
+                    if q not in hay:
+                        continue
+                item = copy.deepcopy(b)
+                item["party_name"] = party.get("name", "")
+                item["doctor_name"] = doc.get("name", "")
+                item["doctor_clinic"] = doc.get("clinic_name", "")
+                item["doctor_phone"] = doc.get("phone", "")
+                item["item_count"] = counts.get(int(b["bill_id"]), 0)
+                bal = round_money(max(float(item["net_total"]) - float(item["amount_paid"]), 0.0)) if not item.get("is_void") else 0.0
+                item["balance_due"] = bal
+                if not item.get("is_void"):
+                    total_billed += float(item["net_total"])
+                    total_paid += float(item["amount_paid"])
+                    total_due += bal
+                bills.append(item)
+
+            return {
+                "bills": bills,
+                "summary": {
+                    "count": len(bills),
+                    "total_billed": round_money(total_billed),
+                    "total_paid": round_money(total_paid),
+                    "total_due": round_money(total_due),
+                },
+            }
+
+    def update_bill_payment(self, bill_id: int, amount_paid: float, payment_notes: str = "") -> dict[str, Any]:
+        with self._lock:
+            b = self._state["sale_bills"].get(str(bill_id))
+            if not b:
+                raise ValueError("Bill not found.")
+            if b.get("is_void"):
+                raise ValueError("Cannot update payment on a voided bill.")
+            net = round_money(b["net_total"])
+            paid = max(min(round_money(amount_paid), net), 0.0)
+            status = "PAID" if (paid >= net and net > 0) else ("PARTIAL" if paid > 0 else "UNPAID")
+            self._record_event(
+                "payment_updated",
+                {
+                    "bill_id": bill_id,
+                    "amount_paid": paid,
+                    "payment_status": status,
+                    "payment_notes": payment_notes.strip(),
+                    "updated_at": utc_now_iso(),
+                },
+            )
+            return self.get_sale_bill(bill_id)
+
+    def void_sale_bill(self, bill_id: int, reason: str) -> dict[str, Any]:
+        with self._lock:
+            b = self._state["sale_bills"].get(str(bill_id))
+            if not b:
+                raise ValueError("Bill not found.")
+            if b.get("is_void"):
+                raise ValueError("Bill is already voided.")
+            now = utc_now_iso()
+            mv_id = int(self._state["counters"]["movement_id"])
+            movements = []
+            for si in self._state["sale_bill_items"].values():
+                if int(si["bill_id"]) == bill_id:
+                    mv_id += 1
+                    movements.append(
+                        {
+                            "movement_id": mv_id,
+                            "lot_id": int(si["lot_id"]),
+                            "movement_type": "VOID_RETURN",
+                            "qty_delta": round_qty(si["qty"]),
+                            "source_doc_id": None,
+                            "sale_bill_id": bill_id,
+                            "reason": f"Voided {b['bill_number']}: {reason.strip()}",
+                            "created_at": now,
+                        }
+                    )
+            self._record_event(
+                "sale_voided",
+                {
+                    "bill_id": bill_id,
+                    "void_reason": reason.strip(),
+                    "updated_at": now,
+                    "movements": movements,
+                    "max_movement_id": mv_id,
+                },
+            )
+            return self.get_sale_bill(bill_id)
+
+    def get_ai_spend_summary(self) -> dict[str, Any]:
+        with self._lock:
+            by_prov: dict[str, dict[str, Any]] = {}
+            for row in self._state["ai_usage_log"]:
+                p = row["provider"]
+                if p not in by_prov:
+                    by_prov[p] = {
+                        "provider": p, "calls": 0, "ok_calls": 0, "error_calls": 0,
+                        "input_tokens": 0, "output_tokens": 0, "total_cost_usd": 0.0,
+                    }
+                d = by_prov[p]
+                d["calls"] += 1
+                if row.get("status") == "OK":
+                    d["ok_calls"] += 1
+                elif row.get("status") == "ERROR":
+                    d["error_calls"] += 1
+                d["input_tokens"] += int(row.get("input_tokens") or 0)
+                d["output_tokens"] += int(row.get("output_tokens") or 0)
+                d["total_cost_usd"] = round(d["total_cost_usd"] + float(row.get("estimated_cost_usd") or 0.0), 6)
+            openai_spent = round(float(by_prov.get("openai", {}).get("total_cost_usd") or 0.0), 6)
+            return {"by_provider": by_prov, "openai_spent_usd": openai_spent}
+
+    def log_ai_usage(
+        self,
+        provider: str,
+        model: str,
+        status: str,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        estimated_cost_usd: float = 0.0,
+        error_message: str = "",
+    ) -> None:
+        with self._lock:
+            uid = int(self._state["counters"]["usage_id"]) + 1
+            entry = {
+                "usage_id": uid,
+                "provider": provider,
+                "model": model,
+                "input_tokens": int(input_tokens),
+                "output_tokens": int(output_tokens),
+                "estimated_cost_usd": round(float(estimated_cost_usd), 6),
+                "status": status,
+                "error_message": error_message[:500],
+                "created_at": utc_now_iso(),
+            }
+            self._record_event("ai_usage_logged", {"entry": entry})
+
+
+# Singleton store used by FastAPI & AI extractor
+store = InventoryStore()

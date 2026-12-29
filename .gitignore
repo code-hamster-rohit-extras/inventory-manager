@@ -1,0 +1,18 @@
+# Secrets & temp runtime cache
+.env
+.env.*
+!.env.example
+temp_cache/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
