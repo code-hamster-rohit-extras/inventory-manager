@@ -2,27 +2,54 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5">
-  <meta name="theme-color" content="#0f766e">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5,viewport-fit=cover">
+  <meta name="theme-color" content="#0d9488">
   <link rel="manifest" href="/static/manifest.json">
-  <title>Inventory Manager — Stocks &amp; Invoices</title>
-  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <title>Inventory Manager — Stocks &amp; Estimated Bills</title>
+  <link rel="stylesheet" href="/static/styles.css?v=2">
 </head>
 <body>
   <header class="app-header">
     <div class="header-inner">
       <div class="brand">
-        <h1>Inventory Manager</h1>
-        <small>Stocks &amp; Estimated Bills &bull; Company &rarr; Party &rarr; Doctor</small>
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/>
+            <path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>Inventory Manager</h1>
+          <small>Company &rarr; Party &rarr; Doctor Billing</small>
+        </div>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-        <button class="sync-pill" id="syncPill" title="Click to sync &amp; compact to Google Drive">Loading...</button>
+
+      <div class="header-right">
+        <button class="sync-pill" id="syncPill" title="Tap to sync &amp; compact to Google Drive">Connecting...</button>
         <nav class="top-nav" aria-label="Primary navigation">
-          <button class="nav-btn active" data-tab="intake">Intake</button>
-          <button class="nav-btn" data-tab="stock">Stock</button>
-          <button class="nav-btn" data-tab="newbill">New Bill</button>
-          <button class="nav-btn" data-tab="register">Register</button>
-          <button class="nav-btn" data-tab="settings">Settings</button>
+          <button class="nav-btn active" data-tab="intake">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+            Intake
+          </button>
+          <button class="nav-btn" data-tab="stock">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
+            Stock
+          </button>
+          <button class="nav-btn" data-tab="newbill">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8"/><path d="M8 11h8"/><path d="M8 15h4"/></svg>
+            New Bill
+          </button>
+          <button class="nav-btn" data-tab="register">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+            Register
+          </button>
+          <button class="nav-btn" data-tab="settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            Settings
+          </button>
         </nav>
       </div>
     </div>
@@ -31,32 +58,62 @@
   <main class="container">
     <!-- ============ TAB 1: INTAKE (Company -> Party) ============ -->
     <section id="tab-intake" class="tab-panel active">
+      <div class="section-intro">
+        <div>
+          <h2>Stock Intake</h2>
+          <p>Capture company bills, challans, slips, or product packs — or add stock manually.</p>
+        </div>
+        <button class="btn btn-soft" id="btnStartManual">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          Add Manually
+        </button>
+      </div>
+
+      <!-- Quick Dashboard Overview -->
+      <div class="stats-row" id="homeKpis">
+        <div class="stat-card clickable" data-jump="stock"><small>Products in Stock</small><strong id="kpiProducts">—</strong><span class="stat-sub">Tap to browse lots</span></div>
+        <div class="stat-card clickable" data-jump="register"><small>Estimated Bills</small><strong id="kpiBills">—</strong><span class="stat-sub">Party-wise register</span></div>
+        <div class="stat-card clickable" data-jump="register"><small>Total Billed</small><strong id="kpiBilled">—</strong><span class="stat-sub">Active bills</span></div>
+        <div class="stat-card clickable" data-jump="register"><small>Pending Due</small><strong id="kpiDue" style="color:var(--red)">—</strong><span class="stat-sub">From doctors</span></div>
+      </div>
+
       <div class="card">
-        <h2 class="card-title">
-          <span>Company &rarr; Party Stock Intake</span>
-          <button class="btn btn-sm" id="btnStartManual">+ Add Manually</button>
-        </h2>
-        <div class="upload-zone">
-          <div><strong>Snap or upload bill photos</strong> — printed bills, challans, handwritten slips, product boxes/strips, or any combination.</div>
+        <div class="stepper" id="intakeStepper">
+          <div class="step-item active" id="step1"><span class="step-num">1</span><span>Add Bill Photos</span></div>
+          <div class="step-item" id="step2"><span class="step-num">2</span><span>AI Extracts Items</span></div>
+          <div class="step-item" id="step3"><span class="step-num">3</span><span>Verify &amp; Save</span></div>
+        </div>
+
+        <div class="upload-zone" id="uploadDropZone">
+          <div class="upload-icon-circle">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+          </div>
+          <h3>Snap or drop your bill photos</h3>
+          <p>Printed company bills, delivery challans, handwritten slips, or medicine boxes/strips — you can mix multiple photos together.</p>
           <div class="upload-actions">
-            <label class="btn btn-primary" style="margin:0">
+            <label class="btn btn-primary btn-lg" style="margin:0">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
               Take Photo
               <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden>
             </label>
-            <label class="btn" style="margin:0">
+            <label class="btn btn-lg" style="margin:0">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
               Choose Photos
               <input type="file" id="galleryInput" accept="image/*" multiple hidden>
             </label>
-            <button class="btn btn-primary" id="btnExtractAI" disabled>Extract with AI (Gemini)</button>
-            <button class="btn" id="btnClearPhotos" style="display:none">Clear</button>
+            <button class="btn btn-primary btn-lg" id="btnExtractAI" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+              Extract with AI
+            </button>
+            <button class="btn btn-lg" id="btnClearPhotos" style="display:none">Clear</button>
           </div>
           <div class="thumbs" id="selectedThumbs"></div>
-          <div id="extractStatus" class="muted" style="margin-top:8px"></div>
+          <div id="extractStatus" class="muted" style="margin-top:10px"></div>
         </div>
       </div>
 
       <!-- Review & Commit Panel (AI or Manual) -->
-      <div class="card" id="reviewCard" style="display:none">
+      <div class="card" id="reviewCard" style="display:none;border-color:#99f6e4">
         <h2 class="card-title">
           <span id="reviewTitle">Review &amp; Confirm Stock Entry</span>
           <div class="toolbar-group">
@@ -68,7 +125,7 @@
         <div id="reviewLayout" class="split-review">
           <div class="review-images" id="reviewImagesCol"></div>
           <div>
-            <div class="grid grid-3" style="margin-bottom:10px">
+            <div class="grid grid-3" style="margin-bottom:12px">
               <label class="field">Company (Source)
                 <input id="rvCompany" list="dlCompanies" placeholder="Supplier / Pharma Co.">
               </label>
@@ -76,7 +133,7 @@
                 <input id="rvParty" list="dlParties" placeholder="Distributor / Party" required>
               </label>
               <label class="field">Bill / Challan No.
-                <input id="rvBillNo" placeholder="INV-123">
+                <input id="rvBillNo" placeholder="e.g. INV-123">
               </label>
               <label class="field">Bill Date
                 <input id="rvBillDate" type="date">
@@ -86,23 +143,26 @@
                   <option value="printed_bill">Printed Bill</option>
                   <option value="challan">Delivery Challan</option>
                   <option value="handwritten_slip">Handwritten Slip</option>
-                  <option value="product_photo">Product Box/Strip</option>
+                  <option value="product_photo">Product Box / Strip</option>
                   <option value="mixed">Mixed Photos</option>
                   <option value="manual">Manual Entry</option>
                 </select>
               </label>
-              <label class="field">Bill Grand Total (Rs.)
+              <label class="field">Bill Grand Total (&#8377;)
                 <input id="rvGrandTotal" type="number" step="0.01" placeholder="0.00">
               </label>
             </div>
             <label class="field" style="margin-bottom:10px">Notes
               <input id="rvNotes" placeholder="Optional remarks">
             </label>
-            <div id="rvExtraFields" class="kv-list" style="margin-bottom:10px"></div>
+            <div id="rvExtraFields" class="kv-list" style="margin-bottom:12px"></div>
 
             <div class="toolbar">
-              <strong>Line Items <span class="muted">(different price or expiry = separate lot)</span></strong>
-              <button class="btn btn-sm" id="btnAddReviewRow">+ Add Row</button>
+              <div>
+                <strong>Line Items</strong>
+                <span class="muted"> &bull; Different price or expiry stays as a separate lot</span>
+              </div>
+              <button class="btn btn-sm btn-soft" id="btnAddReviewRow">+ Add Row</button>
             </div>
             <div class="tbl-wrap">
               <table>
@@ -119,15 +179,18 @@
                     <th class="num">Disc%</th>
                     <th class="num">GST%</th>
                     <th class="num">Line Total</th>
-                    <th>Status</th>
+                    <th>Check</th>
                     <th></th>
                   </tr>
                 </thead>
                 <tbody id="reviewItemsBody"></tbody>
               </table>
             </div>
-            <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:12px;flex-wrap:wrap">
-              <button class="btn btn-primary" id="btnCommitIntake">Save to Inventory Ledger</button>
+            <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;flex-wrap:wrap">
+              <button class="btn btn-primary btn-lg" id="btnCommitIntake">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                Save to Inventory Ledger
+              </button>
             </div>
           </div>
         </div>
@@ -136,7 +199,7 @@
       <!-- Recent Intake History -->
       <div class="card">
         <h2 class="card-title">
-          <span>Recent Intake Documents (Origin Archive)</span>
+          <span>Recent Intake History</span>
           <button class="btn btn-sm" id="btnRefreshDocs">Refresh</button>
         </h2>
         <div class="tbl-wrap">
@@ -147,7 +210,7 @@
                 <th>Date</th>
                 <th>Company &rarr; Party</th>
                 <th>Bill No.</th>
-                <th>Mode</th>
+                <th>Entry</th>
                 <th class="num">Items</th>
                 <th class="num">Photos</th>
                 <th class="num">Total</th>
@@ -162,21 +225,33 @@
 
     <!-- ============ TAB 2: STOCK (Product -> Lot Sub-rows) ============ -->
     <section id="tab-stock" class="tab-panel">
+      <div class="section-intro">
+        <div>
+          <h2>Live Stock</h2>
+          <p>Grouped by product heading — each batch, expiry, price, and bill origin is tracked separately.</p>
+        </div>
+        <div class="toolbar-group">
+          <button class="btn btn-sm btn-soft" id="btnSnapShare">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98"/></svg>
+            Share Snapshot
+          </button>
+          <button class="btn btn-sm" id="btnSnapHtml">HTML</button>
+          <button class="btn btn-sm" id="btnSnapPdf">PDF</button>
+          <button class="btn btn-sm" id="btnSnapCsv">CSV</button>
+        </div>
+      </div>
+
       <div class="card">
         <div class="toolbar">
-          <div class="toolbar-group" style="flex:1;min-width:220px">
-            <input id="stockSearch" placeholder="Search product, batch, company, bill no..." style="max-width:300px">
-            <select id="stockPartyFilter" style="max-width:200px"><option value="">All Parties</option></select>
-            <label class="small" style="display:flex;align-items:center;gap:5px;white-space:nowrap">
-              <input type="checkbox" id="stockShowZero" style="width:auto;min-height:auto"> Show 0-stock
+          <div class="toolbar-group" style="flex:1">
+            <div class="search-wrap">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input id="stockSearch" placeholder="Search product, batch, company, bill...">
+            </div>
+            <select id="stockPartyFilter" style="max-width:210px"><option value="">All Parties</option></select>
+            <label class="small" style="display:flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;color:var(--text-secondary);font-weight:600">
+              <input type="checkbox" id="stockShowZero" style="width:16px;min-height:16px;accent-color:var(--brand)"> Show 0-stock
             </label>
-          </div>
-          <div class="toolbar-group">
-            <span class="muted">Snapshot:</span>
-            <button class="btn btn-sm" id="btnSnapShare">Share HTML</button>
-            <button class="btn btn-sm" id="btnSnapHtml">HTML</button>
-            <button class="btn btn-sm" id="btnSnapPdf">PDF</button>
-            <button class="btn btn-sm" id="btnSnapCsv">CSV</button>
           </div>
         </div>
         <div class="stats-row" id="stockStats"></div>
@@ -186,9 +261,16 @@
 
     <!-- ============ TAB 3: NEW BILL (Party -> Doctor Estimated Bill) ============ -->
     <section id="tab-newbill" class="tab-panel">
+      <div class="section-intro">
+        <div>
+          <h2>Create Estimated Bill</h2>
+          <p>Select exact stock lots (sorted soonest expiry first) and generate a shareable PDF for doctor payment.</p>
+        </div>
+        <span class="badge badge-teal">Title: ESTIMATED BILL</span>
+      </div>
+
       <div class="card">
-        <h2 class="card-title">Create Estimated Bill <span class="badge badge-teal">Title: ESTIMATED BILL</span></h2>
-        <div class="grid grid-4" style="margin-bottom:12px">
+        <div class="grid grid-4" style="margin-bottom:14px">
           <label class="field">Party (Supplying Stock) *
             <select id="nbParty"><option value="">Select Party...</option></select>
           </label>
@@ -198,13 +280,13 @@
           <label class="field">Clinic / Hospital
             <input id="nbClinic" placeholder="Optional">
           </label>
-          <label class="field">Doctor Phone
-            <input id="nbPhone" placeholder="Optional">
+          <label class="field">Doctor Phone (for WhatsApp)
+            <input id="nbPhone" placeholder="e.g. 9876543210">
           </label>
           <label class="field">Bill Date
             <input id="nbDate" type="date">
           </label>
-          <label class="field">Initial Paid (Rs.)
+          <label class="field">Amount Paid Now (&#8377;)
             <input id="nbPaid" type="number" step="0.01" min="0" value="0">
           </label>
           <label class="field" style="grid-column: span 2">Notes
@@ -213,8 +295,8 @@
         </div>
 
         <div class="toolbar">
-          <strong>Select Stock Lots (Sorted First-Expiry First-Out)</strong>
-          <button class="btn btn-sm" id="btnAddBillLine" disabled>+ Add Item Row</button>
+          <strong>Bill Line Items</strong>
+          <button class="btn btn-sm btn-soft" id="btnAddBillLine" disabled>+ Add Item Row</button>
         </div>
         <div class="tbl-wrap">
           <table>
@@ -222,7 +304,7 @@
               <tr>
                 <th style="min-width:260px">Product / Batch / Expiry / Price / Avail</th>
                 <th class="num">Qty</th>
-                <th class="num">Rate (Rs.)</th>
+                <th class="num">Rate (&#8377;)</th>
                 <th class="num">Disc%</th>
                 <th class="num">GST%</th>
                 <th class="num">Amount</th>
@@ -233,26 +315,37 @@
           </table>
         </div>
 
-        <div style="margin-top:14px;display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap">
-          <div class="muted">Stock deducts automatically from the exact chosen lot (batch + expiry + price + origin bill).</div>
+        <div style="margin-top:16px;display:flex;justify-content:space-between;align-items:flex-end;gap:14px;flex-wrap:wrap">
+          <div class="muted">Stock deducts automatically from the exact chosen lot with full backward traceability.</div>
           <div class="totals-box" style="width:100%">
-            <div class="row"><span>Subtotal</span><strong id="nbSubtotal">Rs. 0.00</strong></div>
-            <div class="row"><span>Discount</span><span id="nbDiscount">Rs. 0.00</span></div>
-            <div class="row"><span>GST / Tax</span><span id="nbTax">Rs. 0.00</span></div>
-            <div class="row grand"><span>Net Payable</span><span id="nbNet">Rs. 0.00</span></div>
+            <div class="row"><span>Subtotal</span><strong id="nbSubtotal">&#8377;0.00</strong></div>
+            <div class="row"><span>Discount</span><span id="nbDiscount">&#8377;0.00</span></div>
+            <div class="row"><span>GST / Tax</span><span id="nbTax">&#8377;0.00</span></div>
+            <div class="row grand"><span>Net Payable</span><span id="nbNet">&#8377;0.00</span></div>
           </div>
         </div>
-        <div style="display:flex;justify-content:flex-end;margin-top:12px">
-          <button class="btn btn-primary" id="btnCreateBill">Generate Estimated Bill PDF</button>
+        <div style="display:flex;justify-content:flex-end;margin-top:14px">
+          <button class="btn btn-primary btn-lg" id="btnCreateBill">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>
+            Generate Estimated Bill PDF
+          </button>
         </div>
       </div>
     </section>
 
     <!-- ============ TAB 4: PARTY-WISE SALE REGISTER ============ -->
     <section id="tab-register" class="tab-panel">
+      <div class="section-intro">
+        <div>
+          <h2>Sale Register</h2>
+          <p>Track party-wise sales, doctor payments, pending dues, and resend bills via WhatsApp.</p>
+        </div>
+        <button class="btn btn-sm" id="btnRegCsv">Export CSV</button>
+      </div>
+
       <div class="card">
         <div class="toolbar">
-          <div class="toolbar-group">
+          <div class="toolbar-group" style="flex:1">
             <select id="regParty" style="max-width:170px"><option value="">All Parties</option></select>
             <select id="regDoctor" style="max-width:170px"><option value="">All Doctors</option></select>
             <select id="regStatus" style="max-width:140px">
@@ -262,13 +355,10 @@
               <option value="PAID">Paid</option>
               <option value="VOID">Void</option>
             </select>
-            <input type="date" id="regFrom" style="max-width:145px" title="From Date">
-            <input type="date" id="regTo" style="max-width:145px" title="To Date">
-            <input id="regSearch" placeholder="Bill # / Doctor..." style="max-width:170px">
-          </div>
-          <div class="toolbar-group">
-            <button class="btn btn-sm" id="btnRegRefresh">Filter</button>
-            <button class="btn btn-sm" id="btnRegCsv">Export CSV</button>
+            <input type="date" id="regFrom" style="max-width:150px" title="From Date">
+            <input type="date" id="regTo" style="max-width:150px" title="To Date">
+            <input id="regSearch" placeholder="Bill # / Doctor..." style="max-width:180px">
+            <button class="btn btn-sm btn-primary" id="btnRegRefresh">Apply</button>
           </div>
         </div>
         <div class="stats-row" id="regStats"></div>
@@ -296,17 +386,24 @@
 
     <!-- ============ TAB 5: SETTINGS & AI GUARD ============ -->
     <section id="tab-settings" class="tab-panel">
+      <div class="section-intro">
+        <div>
+          <h2>Settings &amp; Cloud Sync</h2>
+          <p>Customize your bill header and monitor Google Drive sync &amp; AI usage safeguards.</p>
+        </div>
+      </div>
+
       <div class="card">
-        <h2 class="card-title">Business Details (Printed on Estimated Bills)</h2>
-        <div class="grid grid-2" style="margin-bottom:10px">
+        <h2 class="card-title">Business Details <span class="muted" style="font-weight:500">Printed on Estimated Bills</span></h2>
+        <div class="grid grid-2" style="margin-bottom:14px">
           <label class="field">Business / Header Name
-            <input id="setBizName">
+            <input id="setBizName" placeholder="Your firm name">
           </label>
           <label class="field">Phone Number
-            <input id="setBizPhone">
+            <input id="setBizPhone" placeholder="Contact phone">
           </label>
           <label class="field">Address
-            <input id="setBizAddr">
+            <input id="setBizAddr" placeholder="Shop / Office address">
           </label>
           <label class="field">Estimated Bill Footer Note
             <input id="setFooter">
@@ -316,31 +413,42 @@
       </div>
 
       <div class="card">
-        <h2 class="card-title">AI Extractor Status &amp; Cost Safeguards</h2>
-        <div id="aiStatusBox" class="muted">Loading...</div>
-      </div>
-
-      <div class="card">
         <h2 class="card-title">
           <span>Google Drive Storage &amp; Sync</span>
           <button class="btn btn-sm btn-primary" id="btnSyncNowSettings">Sync &amp; Compact Now</button>
         </h2>
-        <div id="syncStatusBox" class="muted" style="margin-bottom:10px">Loading...</div>
-        <p class="muted" style="margin-bottom:0">
-          <strong>Zero SQLite.</strong> Reads run from fast in-memory/<code>temp_cache/</code>; every save writes an immutable event JSON and queues photos &amp; PDFs to your Google Drive folder (<code>InventoryManager/data/</code>, <code>photos/</code>, <code>bills/</code>) in the background.
-          Run <code>scripts/setup_gdrive_oauth.py</code> once to connect your 15 GB Gmail Drive.
-        </p>
+        <div id="syncStatusBox" class="muted">Loading...</div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">AI Extractor Status &amp; Cost Safeguards</h2>
+        <div id="aiStatusBox" class="muted">Loading...</div>
       </div>
     </section>
   </main>
 
-  <!-- Bottom mobile nav -->
+  <!-- Bottom mobile nav with crisp vector icons -->
   <nav class="bottom-nav" aria-label="Mobile navigation">
-    <button class="active" data-tab="intake"><span class="ico">📸</span>Intake</button>
-    <button data-tab="stock"><span class="ico">📦</span>Stock</button>
-    <button data-tab="newbill"><span class="ico">🧾</span>New Bill</button>
-    <button data-tab="register"><span class="ico">📒</span>Register</button>
-    <button data-tab="settings"><span class="ico">⚙️</span>Settings</button>
+    <button class="active" data-tab="intake">
+      <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg></span>
+      Intake
+    </button>
+    <button data-tab="stock">
+      <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg></span>
+      Stock
+    </button>
+    <button data-tab="newbill">
+      <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8"/><path d="M8 11h8"/><path d="M8 15h4"/></svg></span>
+      Bill
+    </button>
+    <button data-tab="register">
+      <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg></span>
+      Register
+    </button>
+    <button data-tab="settings">
+      <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
+      Settings
+    </button>
   </nav>
 
   <!-- Shared Modal -->
@@ -354,24 +462,32 @@
     </div>
   </div>
 
-  <!-- Optional Passcode Lock Screen (shown only when APP_PASSCODE is set on cloud hosting) -->
+  <!-- Passcode Lock Screen -->
   <div class="modal-backdrop" id="lockOverlay">
-    <div class="modal" style="max-width:360px;text-align:center">
-      <h2 style="margin-top:0">Unlock Inventory Manager</h2>
-      <p class="muted">Enter your passcode to continue.</p>
-      <input id="lockPasscode" type="password" placeholder="Passcode" style="margin-bottom:10px;text-align:center">
-      <button class="btn btn-primary" id="btnUnlock" style="width:100%">Unlock</button>
-      <div id="lockErr" class="small" style="color:#991b1b;margin-top:8px"></div>
+    <div class="modal lock-card" id="lockCard">
+      <div class="lock-icon">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+      </div>
+      <h2 style="margin:0 0 4px;font-size:20px;font-weight:800;letter-spacing:-0.025em">Inventory Manager</h2>
+      <p class="muted" style="margin:0">Enter your passcode to unlock your stocks &amp; bills.</p>
+      <div class="pw-wrap">
+        <input id="lockPasscode" type="password" placeholder="Enter passcode" autocomplete="current-password">
+        <button type="button" class="pw-toggle" id="btnTogglePw" aria-label="Show or hide passcode">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </div>
+      <button class="btn btn-primary btn-lg" id="btnUnlock" style="width:100%">Unlock App</button>
+      <div id="lockErr" class="small" style="color:var(--red);margin-top:10px;font-weight:600"></div>
     </div>
   </div>
 
-  <!-- Datalists for fast autocomplete -->
+  <!-- Autocomplete Datalists -->
   <datalist id="dlCompanies"></datalist>
   <datalist id="dlParties"></datalist>
   <datalist id="dlDoctors"></datalist>
   <datalist id="dlProducts"></datalist>
 
   <div class="toast" id="toast"></div>
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=2"></script>
 </body>
 </html>

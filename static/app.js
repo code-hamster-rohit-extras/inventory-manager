@@ -14,7 +14,7 @@
 
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const money = (v) => "Rs. " + Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const money = (v) => "\u20B9" + Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const fmtQty = (v) => {
     const n = Number(v || 0);
     return Number.isInteger(n) ? String(n) : n.toFixed(2);
@@ -70,15 +70,42 @@
   function switchTab(tab) {
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
     document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+    window.scrollTo({ top: 0, behavior: "smooth" });
     if (tab === "stock") loadInventory();
     if (tab === "newbill") prepareNewBillTab();
     if (tab === "register") loadRegister();
     if (tab === "settings") loadSettingsAndHealth();
-    if (tab === "intake") loadIntakeHistory();
+    if (tab === "intake") { loadIntakeHistory(); loadHomeKpis(); }
   }
   document.querySelectorAll("[data-tab]").forEach((btn) =>
     btn.addEventListener("click", () => switchTab(btn.dataset.tab))
   );
+  document.querySelectorAll("[data-jump]").forEach((card) =>
+    card.addEventListener("click", () => switchTab(card.dataset.jump))
+  );
+
+  function updateStepper(stage) {
+    const s1 = $("step1"), s2 = $("step2"), s3 = $("step3");
+    if (!s1 || !s2 || !s3) return;
+    [s1, s2, s3].forEach((el) => el.classList.remove("active", "done"));
+    if (stage === 1) { s1.classList.add("active"); }
+    else if (stage === 2) { s1.classList.add("done"); s2.classList.add("active"); }
+    else if (stage === 3) { s1.classList.add("done"); s2.classList.add("done"); s3.classList.add("active"); }
+  }
+
+  async function loadHomeKpis() {
+    try {
+      const h = await api("/api/health");
+      const st = h.stats || {};
+      $("kpiProducts").textContent = st.active_products ?? 0;
+      $("kpiBills").textContent = st.sales_count ?? 0;
+      $("kpiBilled").textContent = money(st.total_billed || 0);
+      $("kpiDue").textContent = money(st.total_due || 0);
+      if (h.storage) renderSyncPill(h.storage);
+    } catch {
+      // ignore transient error
+    }
+  }
 
   // ---------- Meta / Autocomplete ----------
   async function loadMeta() {
@@ -139,6 +166,21 @@
     const has = state.selectedFiles.length > 0;
     $("btnExtractAI").disabled = !has;
     $("btnClearPhotos").style.display = has ? "inline-flex" : "none";
+    updateStepper($("reviewCard").style.display === "block" ? 3 : (has ? 2 : 1));
+  }
+
+  // Drag & drop support on upload zone
+  const dropZone = $("uploadDropZone");
+  if (dropZone) {
+    ["dragenter", "dragover"].forEach((ev) =>
+      dropZone.addEventListener(ev, (e) => { e.preventDefault(); dropZone.classList.add("dragover"); })
+    );
+    ["dragleave", "drop"].forEach((ev) =>
+      dropZone.addEventListener(ev, (e) => { e.preventDefault(); dropZone.classList.remove("dragover"); })
+    );
+    dropZone.addEventListener("drop", (e) => {
+      if (e.dataTransfer && e.dataTransfer.files) addFiles(e.dataTransfer.files);
+    });
   }
 
   function addFiles(fileList) {
@@ -236,6 +278,7 @@
 
   $("btnCloseReview").addEventListener("click", () => {
     $("reviewCard").style.display = "none";
+    updateStepper(state.selectedFiles.length > 0 ? 2 : 1);
   });
 
   function openReviewForm(data, stagedImages, duplicates) {
@@ -289,6 +332,7 @@
     (data.items && data.items.length ? data.items : [{}]).forEach((item) => addReviewRow(item));
 
     $("reviewCard").style.display = "block";
+    updateStepper(3);
     $("reviewCard").scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
@@ -393,8 +437,10 @@
       state.stagedImages = [];
       renderSelectedThumbs();
       $("extractStatus").textContent = "";
+      updateStepper(1);
       await loadMeta();
       await loadIntakeHistory();
+      await loadHomeKpis();
     } catch (err) {
       toast(err.message, true);
     } finally {
@@ -417,7 +463,7 @@
           <td class="num">${money(d.grand_total)}</td>
           <td><button class="btn btn-sm" data-doc="${d.doc_id}">View</button></td>
         </tr>`).join("")
-      : `<tr><td colspan="9" class="muted" style="text-align:center;padding:16px">No intake documents yet. Upload a bill photo or add manually above.</td></tr>`;
+      : `<tr><td colspan="9"><div class="empty-state"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg><h4>No intake documents yet</h4><p>Upload a bill photo or click Add Manually to add your first stock batch.</p></div></td></tr>`;
 
     $("intakeHistoryBody").querySelectorAll("[data-doc]").forEach((btn) =>
       btn.addEventListener("click", () => openDocModal(btn.dataset.doc))
@@ -478,58 +524,78 @@
 
     const list = $("inventoryList");
     if (!groups.length) {
-      list.innerHTML = `<div class="muted" style="text-align:center;padding:24px">No matching stock lots found.</div>`;
+      list.innerHTML = `<div class="empty-state">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
+        <h4>No matching stock found</h4>
+        <p>Add stock from the Intake tab or clear your search filters.</p>
+        <button class="btn btn-primary btn-sm" id="btnGoIntakeEmpty">Go to Stock Intake</button>
+      </div>`;
+      const go = $("btnGoIntakeEmpty");
+      if (go) go.addEventListener("click", () => switchTab("intake"));
       return;
     }
 
-    list.innerHTML = groups.map((g) => `
+    list.innerHTML = groups.map((g) => {
+      const hasExpired = g.lots.some((l) => l.expiry_status === "EXPIRED");
+      const hasNear = g.lots.some((l) => l.expiry_status === "NEAR_EXPIRY");
+      return `
       <div class="product-group">
         <div class="product-group-head">
-          <div>
-            <h3>${esc(g.canonical_name)}</h3>
-            <span class="muted">${esc(g.manufacturer || "")}${g.pack_size ? " &bull; " + esc(g.pack_size) : ""}${g.hsn_code ? " &bull; HSN " + esc(g.hsn_code) : ""}</span>
+          <div class="prod-title-wrap">
+            <span class="chev" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg></span>
+            <div>
+              <h3>${esc(g.canonical_name)}</h3>
+              <span class="muted">${esc(g.manufacturer || "")}${g.pack_size ? " &bull; " + esc(g.pack_size) : ""}${g.hsn_code ? " &bull; HSN " + esc(g.hsn_code) : ""}</span>
+            </div>
           </div>
           <div class="toolbar-group">
-            <span class="badge badge-unknown">${g.variant_count} lot(s)</span>
+            ${hasExpired ? `<span class="badge badge-expired">Has Expired</span>` : (hasNear ? `<span class="badge badge-near_expiry">Near Expiry</span>` : "")}
+            <span class="badge badge-unknown">${g.variant_count} lot${g.variant_count === 1 ? "" : "s"}</span>
             <span class="badge badge-teal">Total: ${fmtQty(g.total_available_qty)}</span>
           </div>
         </div>
-        <div class="tbl-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Party</th>
-                <th>Batch</th>
-                <th>Expiry</th>
-                <th class="num">Buy Rate</th>
-                <th class="num">MRP</th>
-                <th class="num">Sale Rate</th>
-                <th class="num">Avail Qty</th>
-                <th>Origin (Company / Bill)</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${g.lots.map((l) => `
+        <div class="product-group-body">
+          <div class="tbl-wrap">
+            <table>
+              <thead>
                 <tr>
-                  <td>${esc(l.party_name)}</td>
-                  <td><strong>${esc(l.batch_no || "-")}</strong></td>
-                  <td>${esc(l.expiry_norm || l.expiry_raw || "-")} <span class="badge badge-${l.expiry_status.toLowerCase()}">${esc(l.expiry_status.replace("_", " "))}</span></td>
-                  <td class="num">${money(l.purchase_rate)}</td>
-                  <td class="num">${money(l.mrp)}</td>
-                  <td class="num">${money(l.sale_rate)}</td>
-                  <td class="num"><strong>${fmtQty(l.available_qty)}</strong></td>
-                  <td class="small muted">${esc(l.company_name || "-")} &bull; ${esc(l.source_bill_no || "Doc#" + l.source_doc_id)}${l.image_count ? " 📷" : ""}</td>
-                  <td style="white-space:nowrap">
-                    <button class="btn btn-sm" data-trace="${l.lot_id}">Trace</button>
-                    <button class="btn btn-sm" data-adjust="${l.lot_id}" data-name="${esc(g.canonical_name)}" data-avail="${l.available_qty}">&plusmn;</button>
-                  </td>
-                </tr>`).join("")}
-            </tbody>
-          </table>
+                  <th>Party</th>
+                  <th>Batch</th>
+                  <th>Expiry</th>
+                  <th class="num">Buy Rate</th>
+                  <th class="num">MRP</th>
+                  <th class="num">Sale Rate</th>
+                  <th class="num">Avail Qty</th>
+                  <th>Origin (Company / Bill)</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${g.lots.map((l) => `
+                  <tr>
+                    <td>${esc(l.party_name)}</td>
+                    <td><span class="mono"><strong>${esc(l.batch_no || "-")}</strong></span></td>
+                    <td>${esc(l.expiry_norm || l.expiry_raw || "-")} <span class="badge badge-${l.expiry_status.toLowerCase()}">${esc(l.expiry_status.replace("_", " "))}</span></td>
+                    <td class="num">${money(l.purchase_rate)}</td>
+                    <td class="num">${money(l.mrp)}</td>
+                    <td class="num">${money(l.sale_rate)}</td>
+                    <td class="num"><strong>${fmtQty(l.available_qty)}</strong></td>
+                    <td class="small muted">${esc(l.company_name || "-")} &bull; ${esc(l.source_bill_no || "Doc#" + l.source_doc_id)}${l.image_count ? " &#128247;" : ""}</td>
+                    <td style="white-space:nowrap">
+                      <button class="btn btn-sm btn-soft" data-trace="${l.lot_id}">Trace</button>
+                      <button class="btn btn-sm" data-adjust="${l.lot_id}" data-name="${esc(g.canonical_name)}" data-avail="${l.available_qty}" title="Adjust quantity">&plusmn;</button>
+                    </td>
+                  </tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>`).join("");
+      </div>`;
+    }).join("");
 
+    list.querySelectorAll(".product-group-head").forEach((head) =>
+      head.addEventListener("click", () => head.parentElement.classList.toggle("collapsed"))
+    );
     list.querySelectorAll("[data-trace]").forEach((b) => b.addEventListener("click", () => openTraceModal(b.dataset.trace)));
     list.querySelectorAll("[data-adjust]").forEach((b) =>
       b.addEventListener("click", () => openAdjustModal(b.dataset.adjust, b.dataset.name, b.dataset.avail))
@@ -894,7 +960,7 @@
             <button class="btn btn-sm btn-whatsapp" data-wabill="${b.bill_id}">WA</button>
           </td>
         </tr>`).join("")
-      : `<tr><td colspan="10" class="muted" style="text-align:center;padding:18px">No bills recorded yet.</td></tr>`;
+      : `<tr><td colspan="10"><div class="empty-state"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/></svg><h4>No Estimated Bills yet</h4><p>Create your first bill from the New Bill tab to start tracking doctor payments.</p></div></td></tr>`;
 
     $("regBody").querySelectorAll("[data-openbill]").forEach((btn) =>
       btn.addEventListener("click", async () => openBillModal(await api(`/api/sales/${btn.dataset.openbill}`)))
@@ -956,11 +1022,11 @@
     const pill = $("syncPill");
     if (!pill || !st) return;
     const labels = {
-      synced: "Drive Synced ✓",
-      syncing: "Syncing to Drive...",
-      pending: `Sync Pending (${(st.pending_events || 0) + (st.pending_files || 0)})`,
-      error: "Sync Retry Needed!",
-      local_only: "Temp Cache (No Drive)",
+      synced: "Drive Synced",
+      syncing: "Syncing...",
+      pending: `Syncing (${(st.pending_events || 0) + (st.pending_files || 0)})`,
+      error: "Sync Error",
+      local_only: "Local Cache",
     };
     pill.textContent = labels[st.status] || st.status || "Sync";
     pill.className = `sync-pill ${st.status || ""}`;
@@ -993,8 +1059,16 @@
   $("btnSyncNowSettings").addEventListener("click", triggerSyncNow);
 
   // ---------- Passcode Lock ----------
+  const pwToggle = $("btnTogglePw");
+  if (pwToggle) {
+    pwToggle.addEventListener("click", () => {
+      const inp = $("lockPasscode");
+      inp.type = inp.type === "password" ? "text" : "password";
+    });
+  }
   $("btnUnlock").addEventListener("click", async () => {
     const pass = $("lockPasscode").value.trim();
+    const card = $("lockCard");
     $("lockErr").textContent = "";
     try {
       const resp = await fetch("/api/auth/login", {
@@ -1005,6 +1079,7 @@
       if (!resp.ok) {
         const j = await resp.json().catch(() => ({}));
         $("lockErr").textContent = j.detail || "Wrong passcode";
+        if (card) { card.classList.remove("shake"); void card.offsetWidth; card.classList.add("shake"); }
         return;
       }
       $("lockOverlay").classList.remove("open");
@@ -1021,7 +1096,7 @@
   async function bootData() {
     await loadMeta();
     await loadIntakeHistory();
-    await pollSyncStatus();
+    await loadHomeKpis();
     if (!window.__syncPoller) {
       window.__syncPoller = setInterval(pollSyncStatus, 8000);
     }
