@@ -79,7 +79,11 @@ async def passcode_guard(request: Request, call_next):
     if not APP_PASSCODE or path in ("/", "/privacy", "/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/logout") or path.startswith("/static/"):
         return await call_next(request)
     if not _is_authenticated(request):
-        return JSONResponse({"detail": "Passcode required. Please unlock first."}, status_code=401)
+        return JSONResponse(
+            {"detail": "Passcode required. Please unlock first."},
+            status_code=401,
+            headers={"X-Seen-Path": path},
+        )
     return await call_next(request)
 
 
@@ -567,3 +571,37 @@ def index() -> FileResponse:
     if not idx.exists():
         raise HTTPException(status_code=500, detail=f"Missing static/index.html at {idx}")
     return FileResponse(str(idx))
+
+
+class _VercelPathRestoreMiddleware:
+    """Restore original request path from internal __path param injected by vercel.json rewrite."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") == "http":
+            from urllib.parse import parse_qsl, unquote, urlencode
+
+            raw_qs = scope.get("query_string", b"").decode("latin-1")
+            if "__path=" in raw_qs:
+                pairs = parse_qsl(raw_qs, keep_blank_values=True)
+                real_path: str | None = None
+                kept: list[tuple[str, str]] = []
+                for k, v in pairs:
+                    if k == "__path" and real_path is None:
+                        real_path = unquote(v)
+                    else:
+                        kept.append((k, v))
+                if real_path is not None:
+                    if not real_path.startswith("/"):
+                        real_path = "/" + real_path
+                    scope = dict(scope)
+                    scope["path"] = real_path
+                    scope["raw_path"] = real_path.encode("utf-8")
+                    scope["query_string"] = urlencode(kept).encode("latin-1")
+        await self.inner(scope, receive, send)
+
+
+# Must run outermost (before passcode_guard and router)
+app.add_middleware(_VercelPathRestoreMiddleware)
