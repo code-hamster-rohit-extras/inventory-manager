@@ -25,15 +25,20 @@ def _as_float(value: str | None, default: float) -> float:
         return default
 
 
-# Detect Vercel serverless environment (read-only filesystem except /tmp; freezes after response)
-IS_VERCEL = _as_bool(os.getenv("VERCEL"), False) or bool(os.getenv("VERCEL_ENV"))
+# Detect Vercel / read-only serverless environment (filesystem is read-only except /tmp)
+IS_VERCEL = (
+    _as_bool(os.getenv("VERCEL"), False)
+    or bool(os.getenv("VERCEL_ENV"))
+    or not os.access(BASE_DIR, os.W_OK)
+)
 
-# Fast temporary local cache (uses /tmp on Vercel since deployment dir is read-only).
-# Source of truth lives in Google Drive when STORAGE_MODE=gdrive.
-_default_cache = "/tmp/inventory_cache" if IS_VERCEL else "temp_cache"
-APP_CACHE_DIR = Path(os.getenv("APP_CACHE_DIR", _default_cache))
-if not APP_CACHE_DIR.is_absolute():
-    APP_CACHE_DIR = BASE_DIR / APP_CACHE_DIR
+# Force /tmp/inventory_cache on serverless/read-only hosts even if APP_CACHE_DIR=temp_cache was pasted into Vercel env vars.
+if IS_VERCEL:
+    APP_CACHE_DIR = Path("/tmp/inventory_cache")
+else:
+    APP_CACHE_DIR = Path(os.getenv("APP_CACHE_DIR", "temp_cache"))
+    if not APP_CACHE_DIR.is_absolute():
+        APP_CACHE_DIR = BASE_DIR / APP_CACHE_DIR
 
 UPLOADS_DIR = APP_CACHE_DIR / "uploads"
 BILLS_DIR = APP_CACHE_DIR / "bills"

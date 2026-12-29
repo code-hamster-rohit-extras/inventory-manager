@@ -542,7 +542,8 @@ def api_void_bill(bill_id: int, payload: VoidBillIn) -> dict[str, Any]:
 
 # ---------- Frontend SPA ----------
 
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 @app.get("/privacy", response_class=HTMLResponse)
@@ -562,4 +563,7 @@ def privacy_page() -> HTMLResponse:
 
 @app.get("/")
 def index() -> FileResponse:
-    return FileResponse(str(STATIC_DIR / "index.html"))
+    idx = STATIC_DIR / "index.html"
+    if not idx.exists():
+        raise HTTPException(status_code=500, detail=f"Missing static/index.html at {idx}")
+    return FileResponse(str(idx))
