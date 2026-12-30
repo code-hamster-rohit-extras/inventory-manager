@@ -17,7 +17,7 @@ from .config import (
     OPENAI_LIFETIME_BUDGET_USD,
     OPENAI_MODEL,
 )
-from .store import store
+from .store import InventoryStore, tenant_manager
 
 
 class KeyValueField(BaseModel):
@@ -46,7 +46,7 @@ class ExtractedItem(BaseModel):
 
 class ExtractedBill(BaseModel):
     company_name: str = Field(default="", description="Supplier/manufacturer/company issuing the bill")
-    party_name: str = Field(default="", description="Buyer/party/stockist receiving the stock")
+    stockist_name: str = Field(default="", description="Buyer/stockist/distributor receiving the stock from the company")
     bill_no: str = Field(default="", description="Invoice, bill, or challan number")
     bill_date: str = Field(default="", description="Bill date in YYYY-MM-DD if readable")
     document_type: str = Field(
@@ -215,17 +215,17 @@ def _extract_with_gemini(jpeg_images: list[bytes], model_name: str) -> tuple[dic
     return data, in_tok, out_tok
 
 
-def _extract_with_openai_guarded(jpeg_images: list[bytes]) -> tuple[dict[str, Any], int, int, float]:
+def _extract_with_openai_guarded(jpeg_images: list[bytes], active_store: InventoryStore) -> tuple[dict[str, Any], int, int, float]:
     """Strictly disabled unless ENABLE_OPENAI_FALLBACK=true AND lifetime spend stays under cap."""
     if not ENABLE_OPENAI_FALLBACK:
         raise RuntimeError("OpenAI fallback is disabled (ENABLE_OPENAI_FALLBACK=false).")
     if not OPENAI_API_KEY:
         raise RuntimeError("OPENAI_API_KEY is not configured.")
 
-    spent = store.get_ai_spend_summary()["openai_spent_usd"]
+    spent = active_store.get_ai_spend_summary()["openai_spent_usd"]
 
     if spent + OPENAI_PRECALL_BUFFER_USD >= OPENAI_LIFETIME_BUDGET_USD:
-        store.log_ai_usage(
+        active_store.log_ai_usage(
             provider="openai",
             model=OPENAI_MODEL,
             status="BLOCKED_BUDGET",
@@ -241,7 +241,7 @@ def _extract_with_openai_guarded(jpeg_images: list[bytes]) -> tuple[dict[str, An
     user_content: list[dict[str, Any]] = [
         {
             "type": "text",
-            "text": EXTRACTION_PROMPT + "\nJSON keys: company_name, party_name, bill_no, bill_date, document_type, subtotal, discount_total, tax_total, grand_total, notes, extra_fields:[{key,value}], items:[{product_name,manufacturer,hsn_code,pack_size,batch_no,expiry_date,qty,free_qty,mrp,purchase_rate,discount_pct,gst_pct,line_total,confidence,warnings,extra_fields:[{key,value}]}]",
+            "text": EXTRACTION_PROMPT + "\nJSON keys: company_name, stockist_name, bill_no, bill_date, document_type, subtotal, discount_total, tax_total, grand_total, notes, extra_fields:[{key,value}], items:[{product_name,manufacturer,hsn_code,pack_size,batch_no,expiry_date,qty,free_qty,mrp,purchase_rate,discount_pct,gst_pct,line_total,confidence,warnings,extra_fields:[{key,value}]}]",
         }
     ]
     for img_bytes in jpeg_images:
@@ -268,10 +268,12 @@ def _extract_with_openai_guarded(jpeg_images: list[bytes]) -> tuple[dict[str, An
     return data, in_tok, out_tok, est_cost
 
 
-def extract_bill_from_images(raw_images: list[bytes]) -> dict[str, Any]:
+def extract_bill_from_images(raw_images: list[bytes], active_store: InventoryStore | None = None) -> dict[str, Any]:
     """Preprocess photos and run Gemini free-tier fallback chain (+ guarded OpenAI only if enabled)."""
     if not raw_images:
         raise ValueError("Please attach at least one photo.")
+    if active_store is None:
+        active_store = tenant_manager.get_store("default")
 
     jpeg_images = [_preprocess_image(b) for b in raw_images]
     errors: list[str] = []
@@ -280,7 +282,7 @@ def extract_bill_from_images(raw_images: list[bytes]) -> dict[str, Any]:
         for model_name in GEMINI_MODELS:
             try:
                 data, in_tok, out_tok = _extract_with_gemini(jpeg_images, model_name)
-                store.log_ai_usage(
+                active_store.log_ai_usage(
                     provider="gemini",
                     model=model_name,
                     status="OK",
@@ -296,7 +298,7 @@ def extract_bill_from_images(raw_images: list[bytes]) -> dict[str, Any]:
             except Exception as exc:
                 safe_err = _redact(str(exc))
                 errors.append(f"gemini/{model_name}: {safe_err}")
-                store.log_ai_usage(
+                active_store.log_ai_usage(
                     provider="gemini",
                     model=model_name,
                     status="ERROR",
@@ -307,8 +309,8 @@ def extract_bill_from_images(raw_images: list[bytes]) -> dict[str, Any]:
 
     if ENABLE_OPENAI_FALLBACK:
         try:
-            data, in_tok, out_tok, est_cost = _extract_with_openai_guarded(jpeg_images)
-            store.log_ai_usage(
+            data, in_tok, out_tok, est_cost = _extract_with_openai_guarded(jpeg_images, active_store)
+            active_store.log_ai_usage(
                 provider="openai",
                 model=OPENAI_MODEL,
                 status="OK",
@@ -324,7 +326,7 @@ def extract_bill_from_images(raw_images: list[bytes]) -> dict[str, Any]:
         except Exception as exc:
             safe_err = _redact(str(exc))
             errors.append(f"openai/{OPENAI_MODEL}: {safe_err}")
-            store.log_ai_usage(
+            active_store.log_ai_usage(
                 provider="openai",
                 model=OPENAI_MODEL,
                 status="ERROR",

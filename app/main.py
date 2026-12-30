@@ -1,34 +1,40 @@
-"""FastAPI backend powered by fast temp cache + Google Drive event log (zero SQLite)."""
+"""Multi-tenant FastAPI backend (Company -> Stockist -> Party, zero SQLite, Google Drive storage)."""
 from __future__ import annotations
 
-import hashlib
-import hmac
 import mimetypes
+import re
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import date
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, unquote, urlencode
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .ai_extractor import extract_bill_from_images
+from .auth import (
+    SESSION_COOKIE,
+    SESSION_MAX_AGE,
+    AuthRegistry,
+    create_session_token,
+    verify_session_token,
+)
 from .config import (
+    ALLOW_SIGNUP,
     APP_PASSCODE,
     BASE_DIR,
-    BILLS_DIR,
     ENABLE_OPENAI_FALLBACK,
     GEMINI_API_KEY,
     GEMINI_MODELS,
     IS_VERCEL,
     OPENAI_LIFETIME_BUDGET_USD,
     OPENAI_MODEL,
-    SESSION_SECRET,
     SYNC_WRITE_THROUGH,
-    UPLOADS_DIR,
 )
 from .pdf_service import (
     generate_estimated_bill_pdf,
@@ -37,60 +43,114 @@ from .pdf_service import (
     generate_inventory_snapshot_pdf,
     generate_sale_register_csv,
 )
-from .store import DRIVE_BILLS_DIR, DRIVE_PHOTOS_DIR, DRIVE_STAGING_DIR, slugify_name, store
+from .store import (
+    DRIVE_BILLS_DIR,
+    DRIVE_PHOTOS_DIR,
+    DRIVE_STAGING_DIR,
+    InventoryStore,
+    slugify_name,
+    tenant_manager,
+)
 
 STATIC_DIR = BASE_DIR / "static"
-STAGING_DIR = UPLOADS_DIR / "_staging"
-STAGING_DIR.mkdir(parents=True, exist_ok=True)
-SESSION_COOKIE = "inv_session"
-
-
-def _session_token() -> str:
-    secret = (SESSION_SECRET or APP_PASSCODE or "local-dev").encode("utf-8")
-    return hmac.new(secret, b"inventory-manager-session-v1", hashlib.sha256).hexdigest()
-
-
-def _is_authenticated(request: Request) -> bool:
-    if not APP_PASSCODE:
-        return True
-    tok = request.cookies.get(SESSION_COOKIE, "")
-    return hmac.compare_digest(tok, _session_token())
+auth_registry = AuthRegistry(drive=tenant_manager.drive, write_through=SYNC_WRITE_THROUGH)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    store.init()
+    auth_registry.ensure_loaded()
     try:
         yield
     finally:
-        store.shutdown()
+        tenant_manager.shutdown_all()
 
 
-app = FastAPI(title="Inventory Manager (Stocks & Invoices)", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="Inventory Manager (Stocks & Invoices)", version="3.0.0", lifespan=lifespan)
+
+
+def _get_session(request: Request) -> dict[str, Any] | None:
+    tok = request.cookies.get(SESSION_COOKIE, "")
+    return verify_session_token(tok)
+
+
+def _current_user(request: Request) -> dict[str, Any]:
+    sess = getattr(request.state, "session", None)
+    if sess:
+        return sess
+    return {"uid": "local", "tid": "default", "uname": "owner", "name": "Owner", "role": "OWNER"}
+
+
+def _current_store(request: Request, check_remote: bool = False) -> InventoryStore:
+    st = getattr(request.state, "store", None)
+    if st is not None:
+        return st
+    sess = _current_user(request)
+    st = tenant_manager.get_store(sess["tid"], check_remote=check_remote)
+    request.state.store = st
+    return st
+
+
+def _auth_required() -> bool:
+    # Auth is active whenever user accounts exist OR APP_PASSCODE is configured (always on Vercel)
+    return bool(APP_PASSCODE) or IS_VERCEL or auth_registry.has_users()
+
+
+def _set_session_cookie(response: Response, user: dict[str, Any]) -> None:
+    response.set_cookie(
+        SESSION_COOKIE,
+        create_session_token(user),
+        httponly=True,
+        samesite="lax",
+        max_age=SESSION_MAX_AGE,
+    )
 
 
 @app.middleware("http")
-async def passcode_guard(request: Request, call_next):
+async def auth_and_tenant_guard(request: Request, call_next):
     path = request.url.path
-    # Ensure store is initialized even on serverless platforms that skip lifespan hooks
-    if path.startswith("/api/") and path not in ("/api/auth/status", "/api/auth/login", "/api/auth/logout"):
-        store.ensure_ready(check_remote=(request.method == "GET" and path != "/api/sync/status"))
-    # Public endpoints needed to load shell, privacy policy, login, and health ping
-    if not APP_PASSCODE or path in ("/", "/privacy", "/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/logout") or path.startswith("/static/"):
+    public = (
+        path in ("/", "/privacy", "/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/register", "/api/auth/logout")
+        or path.startswith("/static/")
+    )
+    if public:
         return await call_next(request)
-    if not _is_authenticated(request):
-        return JSONResponse(
-            {"detail": "Passcode required. Please unlock first."},
-            status_code=401,
-            headers={"X-Seen-Path": path},
+
+    sess = _get_session(request)
+    if sess is not None:
+        request.state.session = sess
+        request.state.store = tenant_manager.get_store(
+            sess["tid"],
+            check_remote=(request.method == "GET" and path != "/api/sync/status"),
         )
+        return await call_next(request)
+
+    if _auth_required():
+        return JSONResponse(
+            {"detail": "Sign in required. Please log in first."},
+            status_code=401,
+        )
+
+    # Local dev mode with no passcode and no user accounts yet
+    request.state.session = {"uid": "local", "tid": "default", "uname": "owner", "name": "Owner", "role": "OWNER"}
+    request.state.store = tenant_manager.get_store("default")
     return await call_next(request)
 
 
-# ---------- Pydantic Request Models ----------
+# ---------- Pydantic Models ----------
+
+class RegisterIn(BaseModel):
+    username: str
+    password: str
+    display_name: str = ""
+    business_name: str = ""
+    invite_code: str = ""
+    claim_passcode: str = ""
+
 
 class LoginIn(BaseModel):
-    passcode: str
+    username: str = ""
+    password: str = ""
+    passcode: str = ""  # Legacy APP_PASSCODE shortcut for existing owner
 
 
 class IntakeItemIn(BaseModel):
@@ -114,7 +174,7 @@ class IntakeItemIn(BaseModel):
 
 class IntakeCommitIn(BaseModel):
     company_name: str = ""
-    party_name: str
+    stockist_name: str
     bill_no: str = ""
     bill_date: str = ""
     document_type: str = "mixed"
@@ -137,30 +197,51 @@ class AdjustStockIn(BaseModel):
     reason: str
 
 
-class SaleItemIn(BaseModel):
+class BillItemIn(BaseModel):
     lot_id: int
     qty: float
-    rate: float | None = None
+    bonus_pct: float = 0
+    mrp: float | None = None
+    ptr: float | None = None
     discount_pct: float = 0
     gst_pct: float = 0
 
 
 class SaleBillIn(BaseModel):
+    stockist_id: int | None = None
+    stockist_name: str = ""
     party_id: int | None = None
     party_name: str = ""
-    doctor_id: int | None = None
-    doctor_name: str = ""
-    doctor_clinic: str = ""
-    doctor_phone: str = ""
+    party_clinic: str = ""
+    party_phone: str = ""
     bill_date: str = ""
     amount_paid: float = 0
+    payment_method: str = "Cash"
+    payment_reference: str = ""
     notes: str = ""
-    items: list[SaleItemIn]
+    items: list[BillItemIn]
 
 
-class PaymentUpdateIn(BaseModel):
-    amount_paid: float
-    payment_notes: str = ""
+class ModifyBillIn(BaseModel):
+    party_name: str = ""
+    party_clinic: str = ""
+    party_phone: str = ""
+    bill_date: str = ""
+    notes: str | None = None
+    reason: str
+    items: list[BillItemIn]
+
+
+class PaymentInstallmentIn(BaseModel):
+    amount: float
+    date: str = ""
+    method: str = "Cash"
+    reference: str = ""
+    note: str = ""
+
+
+class ReversePaymentIn(BaseModel):
+    reason: str
 
 
 class VoidBillIn(BaseModel):
@@ -174,20 +255,19 @@ class SettingsUpdateIn(BaseModel):
     payment_footer: str | None = None
 
 
-# ---------- Helpers ----------
+# ---------- Staging Helpers (per-tenant isolated!) ----------
 
 def _safe_filename(name: str) -> str:
     keep = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in (name or "upload.jpg"))
     return keep[:80] or "upload.jpg"
 
 
-def _stage_file(content: bytes, orig_name: str, content_type: str) -> dict[str, Any]:
+def _stage_file(st: InventoryStore, content: bytes, orig_name: str, content_type: str) -> dict[str, Any]:
     token = f"{uuid.uuid4().hex}_{_safe_filename(orig_name)}"
-    dest = STAGING_DIR / token
+    dest = st.staging_dir / token
     dest.write_bytes(content)
-    # On serverless (Vercel), mirror staged photo to _system/staging/ (overwrite=False skips find_file!)
-    if store.write_through and store.drive is not None:
-        store.drive.upload_bytes(token, DRIVE_STAGING_DIR, content, content_type or "image/jpeg", overwrite=False)
+    if st.write_through and st.drive is not None:
+        st.drive.upload_bytes(token, st._rpath(DRIVE_STAGING_DIR), content, content_type or "image/jpeg", overwrite=False)
     return {
         "token": token,
         "original_filename": orig_name or "photo.jpg",
@@ -197,21 +277,19 @@ def _stage_file(content: bytes, orig_name: str, content_type: str) -> dict[str, 
     }
 
 
-def _promote_staged_images(tokens: list[str], company_name: str, bill_no: str, bill_date: str) -> list[dict[str, Any]]:
-    import re
-    from datetime import date as _date
-
-    month = bill_date[:7] if re.match(r"^\d{4}-\d{2}", bill_date or "") else _date.today().strftime("%Y-%m")
-    # Human-readable folder: intake_photos/2026-12/AlphaPharma_INV-123_a1b2/photo_1.jpg
+def _promote_staged_images(
+    st: InventoryStore, tokens: list[str], company_name: str, bill_no: str, bill_date: str
+) -> list[dict[str, Any]]:
+    month = bill_date[:7] if re.match(r"^\d{4}-\d{2}", bill_date or "") else date.today().strftime("%Y-%m")
     folder_label = f"{slugify_name(company_name, 20)}_{slugify_name(bill_no or 'NoBill', 16)}_{uuid.uuid4().hex[:4]}"
     rel_folder = f"{month}/{folder_label}"
-    target_dir = UPLOADS_DIR / rel_folder
+    target_dir = st.uploads_dir / rel_folder
     promoted: list[dict[str, Any]] = []
     for idx, tok in enumerate(tokens, start=1):
         safe_tok = Path(tok).name
-        src = STAGING_DIR / safe_tok
+        src = st.staging_dir / safe_tok
         if not src.exists():
-            fetched = store.fetch_remote_file_to_cache(src, DRIVE_STAGING_DIR, safe_tok)
+            fetched = st.fetch_remote_file_to_cache(src, DRIVE_STAGING_DIR, safe_tok)
             if not fetched:
                 continue
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -232,27 +310,87 @@ def _promote_staged_images(tokens: list[str], company_name: str, bill_no: str, b
     return promoted
 
 
-# ---------- Optional Single-User Passcode Auth ----------
+# ---------- Multi-User Auth & Workspace Team ----------
 
 @app.get("/api/auth/status")
 def auth_status(request: Request) -> dict[str, Any]:
-    return {"passcode_enabled": bool(APP_PASSCODE), "authenticated": _is_authenticated(request)}
+    sess = _get_session(request)
+    return {
+        "auth_required": _auth_required(),
+        "allow_signup": ALLOW_SIGNUP,
+        "legacy_passcode_available": bool(APP_PASSCODE),
+        "has_users": auth_registry.has_users(),
+        "authenticated": sess is not None or not _auth_required(),
+        "user": (
+            {
+                "username": sess["uname"],
+                "display_name": sess["name"],
+                "tenant_id": sess["tid"],
+                "role": sess["role"],
+            }
+            if sess
+            else None
+        ),
+    }
+
+
+@app.post("/api/auth/register")
+def auth_register(payload: RegisterIn, response: Response) -> dict[str, Any]:
+    if not ALLOW_SIGNUP and not payload.invite_code.strip() and not payload.claim_passcode.strip():
+        raise HTTPException(status_code=403, detail="Open signup is disabled. Provide a workspace invite code.")
+    try:
+        user = auth_registry.register_user(
+            username=payload.username,
+            password=payload.password,
+            display_name=payload.display_name,
+            business_name=payload.business_name,
+            invite_code=payload.invite_code,
+            claim_default_with_passcode=payload.claim_passcode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    # Initialize the tenant's business name on first workspace creation
+    if user["role"] == "OWNER" and payload.business_name.strip():
+        st = tenant_manager.get_store(user["tenant_id"], business_name=payload.business_name.strip())
+        if st.get_settings().get("business_name") != payload.business_name.strip():
+            st.update_settings({"business_name": payload.business_name.strip()})
+
+    _set_session_cookie(response, user)
+    return {
+        "ok": True,
+        "user": {
+            "username": user["username"],
+            "display_name": user["display_name"],
+            "tenant_id": user["tenant_id"],
+            "role": user["role"],
+        },
+    }
 
 
 @app.post("/api/auth/login")
 def auth_login(payload: LoginIn, response: Response) -> dict[str, Any]:
-    if not APP_PASSCODE:
-        return {"ok": True}
-    if not hmac.compare_digest(payload.passcode.strip(), APP_PASSCODE):
-        raise HTTPException(status_code=401, detail="Wrong passcode.")
-    response.set_cookie(
-        SESSION_COOKIE,
-        _session_token(),
-        httponly=True,
-        samesite="lax",
-        max_age=60 * 60 * 24 * 30,
-    )
-    return {"ok": True}
+    # Support legacy APP_PASSCODE sign-in for existing owner
+    if payload.passcode and not payload.username:
+        user = auth_registry.legacy_passcode_session(payload.passcode)
+        if not user:
+            raise HTTPException(status_code=401, detail="Wrong passcode.")
+        _set_session_cookie(response, user)
+        return {"ok": True, "user": {"username": user["username"], "display_name": user["display_name"], "tenant_id": user["tenant_id"], "role": user["role"]}}
+
+    user = auth_registry.authenticate(payload.username, payload.password)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid username/email or password.")
+    _set_session_cookie(response, user)
+    return {
+        "ok": True,
+        "user": {
+            "username": user["username"],
+            "display_name": user["display_name"],
+            "tenant_id": user["tenant_id"],
+            "role": user["role"],
+        },
+    }
 
 
 @app.post("/api/auth/logout")
@@ -261,17 +399,51 @@ def auth_logout(response: Response) -> dict[str, Any]:
     return {"ok": True}
 
 
-# ---------- Sync & Health ----------
+@app.get("/api/team")
+def api_get_team(request: Request) -> dict[str, Any]:
+    user = _current_user(request)
+    tenant = auth_registry.get_tenant(user["tid"]) or {"tenant_id": user["tid"], "name": "Workspace", "invite_code": ""}
+    members = auth_registry.get_team_members(user["tid"])
+    return {
+        "tenant_id": user["tid"],
+        "workspace_name": tenant.get("name", ""),
+        "invite_code": tenant.get("invite_code", "") if user.get("role") == "OWNER" else "",
+        "role": user.get("role", "OWNER"),
+        "members": members,
+    }
+
+
+@app.post("/api/team/invite/regenerate")
+def api_regen_invite(request: Request) -> dict[str, str]:
+    user = _current_user(request)
+    if user.get("role") != "OWNER":
+        raise HTTPException(status_code=403, detail="Only the workspace owner can regenerate the invite code.")
+    return {"invite_code": auth_registry.regenerate_invite_code(user["tid"])}
+
+
+# ---------- Health & Sync ----------
 
 @app.get("/api/health")
-def health() -> dict[str, Any]:
-    ai_stats = store.get_ai_spend_summary()
-    bills_summary = store.list_sale_bills()["summary"]
+def health(request: Request) -> dict[str, Any]:
+    sess = _get_session(request)
+    # Public health ping stays lightweight & never leaks private tenant stats when unauthenticated
+    if sess is None and _auth_required():
+        return {
+            "status": "ok",
+            "runtime": "vercel-serverless" if IS_VERCEL else "standard",
+            "sync_write_through": SYNC_WRITE_THROUGH,
+            "multi_tenant": True,
+            "gdrive_connected": tenant_manager.drive is not None,
+        }
+    st = tenant_manager.get_store(sess["tid"] if sess else "default")
+    ai_stats = st.get_ai_spend_summary()
+    bills_summary = st.list_sale_bills()["summary"]
     return {
         "status": "ok",
         "runtime": "vercel-serverless" if IS_VERCEL else "standard",
         "sync_write_through": SYNC_WRITE_THROUGH,
-        "storage": store.get_sync_status(),
+        "multi_tenant": True,
+        "storage": st.get_sync_status(),
         "ai": {
             "gemini_configured": bool(GEMINI_API_KEY),
             "gemini_models": GEMINI_MODELS,
@@ -282,7 +454,7 @@ def health() -> dict[str, Any]:
             "usage_by_provider": ai_stats["by_provider"],
         },
         "stats": {
-            "active_products": store.get_active_product_count(),
+            "active_products": st.get_active_product_count(),
             "sales_count": bills_summary["count"],
             "total_billed": bills_summary["total_billed"],
             "total_due": bills_summary["total_due"],
@@ -291,64 +463,68 @@ def health() -> dict[str, Any]:
 
 
 @app.get("/api/sync/status")
-def api_sync_status() -> dict[str, Any]:
-    return store.get_sync_status()
+def api_sync_status(request: Request) -> dict[str, Any]:
+    return _current_store(request).get_sync_status()
 
 
 @app.post("/api/sync/now")
-def api_sync_now(compact: bool = Query(default=True)) -> dict[str, Any]:
-    if not store.drive:
-        return {"ok": True, "message": "Google Drive not configured yet (running in local temp cache mode).", "sync": store.get_sync_status()}
+def api_sync_now(request: Request, compact: bool = Query(default=True)) -> dict[str, Any]:
+    st = _current_store(request)
+    if not st.drive:
+        return {"ok": True, "message": "Google Drive not configured yet (local cache mode).", "sync": st.get_sync_status()}
     try:
-        store.sync_now(force_compact=compact)
-        return {"ok": True, "sync": store.get_sync_status()}
+        st.sync_now(force_compact=compact)
+        return {"ok": True, "sync": st.get_sync_status()}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Drive sync failed: {exc}")
 
 
 @app.get("/api/meta")
-def meta() -> dict[str, Any]:
-    return store.get_meta()
+def meta(request: Request) -> dict[str, Any]:
+    return _current_store(request).get_meta()
 
 
 @app.put("/api/settings")
-def api_update_settings(payload: SettingsUpdateIn) -> dict[str, str]:
+def api_update_settings(request: Request, payload: SettingsUpdateIn) -> dict[str, str]:
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}
-    return store.update_settings(updates)
+    return _current_store(request).update_settings(updates)
 
 
-# ---------- Staging & Archived Photos (with transparent Drive restore) ----------
+# ---------- Per-Tenant Staging & Archived Photos ----------
 
 @app.get("/api/staging/{token}")
-def serve_staged_image(token: str) -> FileResponse:
+def serve_staged_image(request: Request, token: str) -> FileResponse:
+    st = _current_store(request)
     safe_tok = Path(token).name
-    path = STAGING_DIR / safe_tok
+    path = st.staging_dir / safe_tok
     if not path.exists():
-        fetched = store.fetch_remote_file_to_cache(path, DRIVE_STAGING_DIR, safe_tok)
+        fetched = st.fetch_remote_file_to_cache(path, DRIVE_STAGING_DIR, safe_tok)
         if not fetched:
             raise HTTPException(status_code=404, detail="Staged image not found")
     return FileResponse(str(path))
 
 
 @app.get("/api/uploads/{rel_path:path}")
-def serve_uploaded_image(rel_path: str) -> FileResponse:
+def serve_uploaded_image(request: Request, rel_path: str) -> FileResponse:
+    st = _current_store(request)
     clean_rel = rel_path.replace("\\", "/")
-    resolved = (UPLOADS_DIR / clean_rel).resolve()
-    if UPLOADS_DIR.resolve() not in resolved.parents:
+    resolved = (st.uploads_dir / clean_rel).resolve()
+    if st.uploads_dir.resolve() not in resolved.parents:
         raise HTTPException(status_code=400, detail="Invalid path")
     if not resolved.exists():
         remote_folder = f"{DRIVE_PHOTOS_DIR}/{clean_rel.rsplit('/', 1)[0]}" if "/" in clean_rel else DRIVE_PHOTOS_DIR
         remote_name = clean_rel.rsplit("/", 1)[-1]
-        fetched = store.fetch_remote_file_to_cache(resolved, remote_folder, remote_name)
+        fetched = st.fetch_remote_file_to_cache(resolved, remote_folder, remote_name)
         if not fetched:
             raise HTTPException(status_code=404, detail="Image not found in cache or Google Drive")
     return FileResponse(str(resolved))
 
 
-# ---------- Flow A: Company -> Party Intake ----------
+# ---------- Flow A: Company -> Stockist Intake ----------
 
 @app.post("/api/intake/extract")
-async def intake_extract(files: list[UploadFile] = File(...)) -> dict[str, Any]:
+async def intake_extract(request: Request, files: list[UploadFile] = File(...)) -> dict[str, Any]:
+    st = _current_store(request)
     if not files:
         raise HTTPException(status_code=400, detail="Please upload at least one image.")
     raw_items: list[tuple[bytes, str, str]] = []
@@ -362,78 +538,74 @@ async def intake_extract(files: list[UploadFile] = File(...)) -> dict[str, Any]:
     if not raw_bytes_list:
         raise HTTPException(status_code=400, detail="Uploaded files were empty.")
 
-    # Run Gemini OCR and Drive staging IN PARALLEL for much faster response!
-    from concurrent.futures import ThreadPoolExecutor
-
-    if store.write_through and store.drive is not None:
-        store.drive.ensure_folder_path(DRIVE_STAGING_DIR)
+    if st.write_through and st.drive is not None:
+        st.drive.ensure_folder_path(st._rpath(DRIVE_STAGING_DIR))
     with ThreadPoolExecutor(max_workers=4) as pool:
-        ocr_fut = pool.submit(extract_bill_from_images, raw_bytes_list)
-        stage_futs = [pool.submit(_stage_file, d, n, ct) for d, n, ct in raw_items]
+        ocr_fut = pool.submit(extract_bill_from_images, raw_bytes_list, st)
+        stage_futs = [pool.submit(_stage_file, st, d, n, ct) for d, n, ct in raw_items]
         try:
             extracted = ocr_fut.result()
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc))
         staged = [fut.result() for fut in stage_futs]
 
-    duplicates = store.check_duplicate_source_doc(
-        extracted.get("company_name", ""),
-        extracted.get("bill_no", ""),
-        extracted.get("bill_date", ""),
+    duplicates = st.check_duplicate_source_doc(
+        extracted.get("company_name", ""), extracted.get("bill_no", ""), extracted.get("bill_date", "")
     )
     return {"extracted": extracted, "staged_images": staged, "duplicates": duplicates}
 
 
 @app.post("/api/intake/commit")
-def intake_commit(payload: IntakeCommitIn) -> dict[str, Any]:
-    promoted_images = _promote_staged_images(
-        payload.staging_tokens, payload.company_name, payload.bill_no, payload.bill_date
-    )
+def intake_commit(request: Request, payload: IntakeCommitIn) -> dict[str, Any]:
+    st = _current_store(request)
+    promoted = _promote_staged_images(st, payload.staging_tokens, payload.company_name, payload.bill_no, payload.bill_date)
     try:
-        res = store.commit_intake(payload.model_dump(), images_meta=promoted_images)
-        res["sync"] = store.get_sync_status()
+        res = st.commit_intake(payload.model_dump(), images_meta=promoted)
+        res["sync"] = st.get_sync_status()
         return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/api/intake/documents")
-def list_source_documents() -> list[dict[str, Any]]:
-    return store.list_source_documents()
+def list_source_documents(request: Request) -> list[dict[str, Any]]:
+    return _current_store(request).list_source_documents()
 
 
 @app.get("/api/intake/documents/{doc_id}")
-def get_source_document(doc_id: int) -> dict[str, Any]:
-    doc = store.get_source_document(doc_id)
+def get_source_document(request: Request, doc_id: int) -> dict[str, Any]:
+    doc = _current_store(request).get_source_document(doc_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Source document not found")
     return doc
 
 
-# ---------- Inventory (Product Heading -> Lots) & Traceability ----------
+# ---------- Inventory (Product -> Lots) & Traceability ----------
 
 @app.get("/api/inventory")
 def api_inventory(
-    party_id: int | None = Query(default=None),
+    request: Request,
+    stockist_id: int | None = Query(default=None),
     search: str = Query(default=""),
     include_zero: bool = Query(default=False),
 ) -> list[dict[str, Any]]:
-    return store.list_grouped_inventory(party_id=party_id, search=search, include_zero=include_zero)
+    return _current_store(request).list_grouped_inventory(stockist_id=stockist_id, search=search, include_zero=include_zero)
 
 
 @app.get("/api/lots/{lot_id}/trace")
-def api_lot_trace(lot_id: int) -> dict[str, Any]:
-    trace = store.get_lot_trace(lot_id)
+def api_lot_trace(request: Request, lot_id: int) -> dict[str, Any]:
+    trace = _current_store(request).get_lot_trace(lot_id)
     if not trace:
         raise HTTPException(status_code=404, detail="Lot not found")
     return trace
 
 
 @app.post("/api/lots/{lot_id}/adjust")
-def api_adjust_lot(lot_id: int, payload: AdjustStockIn) -> dict[str, Any]:
+def api_adjust_lot(request: Request, lot_id: int, payload: AdjustStockIn) -> dict[str, Any]:
+    st = _current_store(request)
     try:
-        res = store.adjust_lot_stock(lot_id, payload.qty_delta, payload.reason)
-        res["sync"] = store.get_sync_status()
+        res = st.adjust_lot_stock(lot_id, payload.qty_delta, payload.reason)
+        res["sync"] = st.get_sync_status()
         return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -441,26 +613,28 @@ def api_adjust_lot(lot_id: int, payload: AdjustStockIn) -> dict[str, Any]:
 
 @app.get("/api/snapshot")
 def api_snapshot(
+    request: Request,
     fmt: str = Query(default="html", pattern="^(html|pdf|csv)$"),
-    party_id: int | None = Query(default=None),
+    stockist_id: int | None = Query(default=None),
 ) -> Response:
-    groups = store.list_grouped_inventory(party_id=party_id, include_zero=False)
-    settings = store.get_settings()
-    party_label = "All Parties"
-    if party_id:
-        for p in store.get_meta()["parties"]:
-            if int(p["party_id"]) == int(party_id):
-                party_label = p["name"]
+    st = _current_store(request)
+    groups = st.list_grouped_inventory(stockist_id=stockist_id, include_zero=False)
+    settings = st.get_settings()
+    label = "All Stockists"
+    if stockist_id:
+        for s in st.get_meta()["stockists"]:
+            if int(s["stockist_id"]) == int(stockist_id):
+                label = s["name"]
                 break
-    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    stamp = date.today().strftime("%Y%m%d")
     if fmt == "html":
         return HTMLResponse(
-            content=generate_inventory_snapshot_html(groups, settings, party_label),
+            content=generate_inventory_snapshot_html(groups, settings, label),
             headers={"Content-Disposition": f'attachment; filename="inventory_snapshot_{stamp}.html"'},
         )
     if fmt == "pdf":
         return Response(
-            content=generate_inventory_snapshot_pdf(groups, settings, party_label),
+            content=generate_inventory_snapshot_pdf(groups, settings, label),
             media_type="application/pdf",
             headers={"Content-Disposition": f'attachment; filename="inventory_snapshot_{stamp}.pdf"'},
         )
@@ -471,17 +645,33 @@ def api_snapshot(
     )
 
 
-# ---------- Flow B: Party -> Sale & Estimated Bills ----------
+# ---------- Flow B: Stockist -> Party (Estimated Bills, Edits & Installment Ledger) ----------
 
 @app.post("/api/sales")
-def api_create_sale(payload: SaleBillIn) -> dict[str, Any]:
+def api_create_sale(request: Request, payload: SaleBillIn) -> dict[str, Any]:
+    st = _current_store(request)
+    actor = _current_user(request)["name"]
     try:
-        bill = store.create_sale_bill(payload.model_dump())
-        settings = store.get_settings()
-        pdf_path = generate_estimated_bill_pdf(bill, settings)
-        # Upload event JSON + PDF together in ONE parallel Drive batch (no separate sale_pdf_updated event!)
-        store.queue_bill_pdf_and_flush(bill, pdf_path, overwrite=False)
-        bill["sync"] = store.get_sync_status()
+        bill = st.create_sale_bill(payload.model_dump(), actor=actor)
+        settings = st.get_settings()
+        pdf_path = generate_estimated_bill_pdf(bill, settings, out_path=st.bills_dir / bill["pdf_rel_path"])
+        st.queue_bill_pdf_and_flush(bill, pdf_path, overwrite=False)
+        bill["sync"] = st.get_sync_status()
+        return bill
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.put("/api/sales/{bill_id}")
+def api_modify_sale(request: Request, bill_id: int, payload: ModifyBillIn) -> dict[str, Any]:
+    st = _current_store(request)
+    actor = _current_user(request)["name"]
+    try:
+        bill = st.modify_sale_bill(bill_id, payload.model_dump(), actor=actor)
+        settings = st.get_settings()
+        pdf_path = generate_estimated_bill_pdf(bill, settings, out_path=st.bills_dir / bill["pdf_rel_path"])
+        st.queue_bill_pdf_and_flush(bill, pdf_path, overwrite=True)
+        bill["sync"] = st.get_sync_status()
         return bill
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -489,27 +679,29 @@ def api_create_sale(payload: SaleBillIn) -> dict[str, Any]:
 
 @app.get("/api/sales")
 def api_list_sales(
+    request: Request,
+    stockist_id: int | None = Query(default=None),
     party_id: int | None = Query(default=None),
-    doctor_id: int | None = Query(default=None),
     status: str = Query(default=""),
     date_from: str = Query(default=""),
     date_to: str = Query(default=""),
     search: str = Query(default=""),
 ) -> dict[str, Any]:
-    return store.list_sale_bills(party_id, doctor_id, status, date_from, date_to, search)
+    return _current_store(request).list_sale_bills(stockist_id, party_id, status, date_from, date_to, search)
 
 
 @app.get("/api/sales/export/csv")
 def api_export_sales_csv(
+    request: Request,
+    stockist_id: int | None = Query(default=None),
     party_id: int | None = Query(default=None),
-    doctor_id: int | None = Query(default=None),
     status: str = Query(default=""),
     date_from: str = Query(default=""),
     date_to: str = Query(default=""),
     search: str = Query(default=""),
 ) -> Response:
-    res = store.list_sale_bills(party_id, doctor_id, status, date_from, date_to, search)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    res = _current_store(request).list_sale_bills(stockist_id, party_id, status, date_from, date_to, search)
+    stamp = date.today().strftime("%Y%m%d")
     return Response(
         content=generate_sale_register_csv(res["bills"]),
         media_type="text/csv; charset=utf-8",
@@ -518,27 +710,24 @@ def api_export_sales_csv(
 
 
 @app.get("/api/sales/{bill_id}")
-def api_get_sale(bill_id: int) -> dict[str, Any]:
-    bill = store.get_sale_bill(bill_id)
+def api_get_sale(request: Request, bill_id: int) -> dict[str, Any]:
+    bill = _current_store(request).get_sale_bill(bill_id)
     if not bill:
         raise HTTPException(status_code=404, detail="Estimated Bill not found")
     return bill
 
 
 @app.get("/api/sales/{bill_id}/pdf")
-def api_sale_pdf(bill_id: int) -> FileResponse:
-    bill = store.get_sale_bill(bill_id)
+def api_sale_pdf(request: Request, bill_id: int) -> FileResponse:
+    st = _current_store(request)
+    bill = st.get_sale_bill(bill_id)
     if not bill:
         raise HTTPException(status_code=404, detail="Estimated Bill not found")
     rel = (bill.get("pdf_rel_path") or f"{bill['bill_number']}.pdf").replace("\\", "/")
-    pdf_path = BILLS_DIR / rel
-    if not pdf_path.exists():
-        remote_folder = f"{DRIVE_BILLS_DIR}/{rel.rsplit('/', 1)[0]}" if "/" in rel else DRIVE_BILLS_DIR
-        remote_name = rel.rsplit("/", 1)[-1]
-        fetched = store.fetch_remote_file_to_cache(pdf_path, remote_folder, remote_name)
-        if not fetched:
-            settings = store.get_settings()
-            pdf_path = generate_estimated_bill_pdf(bill, settings, out_path=pdf_path)
+    pdf_path = st.bills_dir / rel
+    # Always re-render fresh if missing so Payment Ledger & latest Rev# appear accurately!
+    settings = st.get_settings()
+    pdf_path = generate_estimated_bill_pdf(bill, settings, out_path=pdf_path)
     return FileResponse(
         str(pdf_path),
         media_type="application/pdf",
@@ -546,24 +735,48 @@ def api_sale_pdf(bill_id: int) -> FileResponse:
     )
 
 
-@app.patch("/api/sales/{bill_id}/payment")
-def api_update_payment(bill_id: int, payload: PaymentUpdateIn) -> dict[str, Any]:
+@app.post("/api/sales/{bill_id}/payments")
+def api_record_payment(request: Request, bill_id: int, payload: PaymentInstallmentIn) -> dict[str, Any]:
+    st = _current_store(request)
+    actor = _current_user(request)["name"]
     try:
-        bill = store.update_bill_payment(bill_id, payload.amount_paid, payload.payment_notes)
-        bill["sync"] = store.get_sync_status()
+        bill = st.record_bill_payment(
+            bill_id=bill_id,
+            amount=payload.amount,
+            pay_date=payload.date,
+            method=payload.method,
+            reference=payload.reference,
+            note=payload.note,
+            actor=actor,
+        )
+        bill["sync"] = st.get_sync_status()
+        return bill
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/sales/{bill_id}/payments/{payment_id}/reverse")
+def api_reverse_payment(request: Request, bill_id: int, payment_id: int, payload: ReversePaymentIn) -> dict[str, Any]:
+    st = _current_store(request)
+    actor = _current_user(request)["name"]
+    try:
+        bill = st.reverse_bill_payment(bill_id, payment_id, payload.reason, actor=actor)
+        bill["sync"] = st.get_sync_status()
         return bill
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/sales/{bill_id}/void")
-def api_void_bill(bill_id: int, payload: VoidBillIn) -> dict[str, Any]:
+def api_void_bill(request: Request, bill_id: int, payload: VoidBillIn) -> dict[str, Any]:
+    st = _current_store(request)
+    actor = _current_user(request)["name"]
     try:
-        bill = store.void_sale_bill(bill_id, payload.reason)
-        settings = store.get_settings()
-        pdf_path = generate_estimated_bill_pdf(bill, settings)
-        store.set_sale_pdf(bill["bill_id"], pdf_path)
-        bill["sync"] = store.get_sync_status()
+        bill = st.void_sale_bill(bill_id, payload.reason, actor=actor)
+        settings = st.get_settings()
+        pdf_path = generate_estimated_bill_pdf(bill, settings, out_path=st.bills_dir / bill["pdf_rel_path"])
+        st.queue_bill_pdf_and_flush(bill, pdf_path, overwrite=True)
+        bill["sync"] = st.get_sync_status()
         return bill
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -583,9 +796,9 @@ def privacy_page() -> HTMLResponse:
         <title>Privacy Policy — Inventory Manager</title>
         <style>body{font-family:system-ui,sans-serif;max-width:680px;margin:40px auto;padding:0 16px;line-height:1.6;color:#0f172a}</style>
         </head><body><h1>Privacy Policy — Inventory Manager</h1>
-        <p>This is a private, single-user inventory and billing web application.</p>
-        <p>Google Drive access uses the restricted <code>drive.file</code> scope solely to store and retrieve inventory records, bill photos, and Estimated Bill PDFs created by this app inside the owner's own Google Drive folder. No data is sold or shared with third parties.</p>
-        <p>Invoice photos submitted for OCR extraction are sent to the configured AI provider (Google Gemini API) solely to extract structured line items for the owner's review.</p>
+        <p>This is a multi-workspace inventory and billing web application (Company &rarr; Stockist &rarr; Party).</p>
+        <p>Each workspace's data is isolated separately. Google Drive access uses the restricted <code>drive.file</code> scope solely to store and retrieve inventory records, bill photos, and Estimated Bill PDFs created by this app inside the configured Google Drive folder. No data is sold or shared with third parties.</p>
+        <p>Invoice photos submitted for OCR extraction are sent to the configured AI provider (Google Gemini API) solely to extract structured line items for review.</p>
         </body></html>"""
     )
 
@@ -606,8 +819,6 @@ class _VercelPathRestoreMiddleware:
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("type") == "http":
-            from urllib.parse import parse_qsl, unquote, urlencode
-
             raw_qs = scope.get("query_string", b"").decode("latin-1")
             if "__path=" in raw_qs:
                 pairs = parse_qsl(raw_qs, keep_blank_values=True)
@@ -628,5 +839,4 @@ class _VercelPathRestoreMiddleware:
         await self.inner(scope, receive, send)
 
 
-# Must run outermost (before passcode_guard and router)
 app.add_middleware(_VercelPathRestoreMiddleware)

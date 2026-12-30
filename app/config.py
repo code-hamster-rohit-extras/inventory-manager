@@ -77,9 +77,11 @@ SYNC_INTERVAL_SEC = float(os.getenv("SYNC_INTERVAL_SEC", "2.0"))
 # Single-user app: avoid hammering Drive list_files on every tab switch
 REMOTE_CHECK_INTERVAL_SEC = float(os.getenv("REMOTE_CHECK_INTERVAL_SEC", "60.0"))
 
-# Optional single-user passcode gate (strongly recommended when deployed publicly!)
+# Optional legacy passcode (also lets owner claim the existing "default" workspace during multi-user upgrade)
 APP_PASSCODE = os.getenv("APP_PASSCODE", "").strip()
 SESSION_SECRET = os.getenv("SESSION_SECRET", "").strip()
+# Multi-user registration: true = anyone with the link can create an isolated workspace
+ALLOW_SIGNUP = _as_bool(os.getenv("ALLOW_SIGNUP"), True)
 
 # Gemini primary free-tier settings
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()

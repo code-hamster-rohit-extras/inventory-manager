@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <title>Inventory Manager — Stocks &amp; Estimated Bills</title>
-  <link rel="stylesheet" href="/static/styles.css?v=2">
+  <link rel="stylesheet" href="/static/styles.css?v=4">
 </head>
 <body>
   <header class="app-header">
@@ -23,7 +23,7 @@
         </div>
         <div class="brand-text">
           <h1>Inventory Manager</h1>
-          <small>Company &rarr; Party &rarr; Doctor Billing</small>
+          <small>Company &rarr; Stockist &rarr; Party Billing</small>
         </div>
       </div>
 
@@ -56,12 +56,12 @@
   </header>
 
   <main class="container">
-    <!-- ============ TAB 1: INTAKE (Company -> Party) ============ -->
+    <!-- ============ TAB 1: INTAKE (Company -> Stockist) ============ -->
     <section id="tab-intake" class="tab-panel active">
       <div class="section-intro">
         <div>
           <h2>Stock Intake</h2>
-          <p>Capture company bills, challans, slips, or product packs — or add stock manually.</p>
+          <p>Company &rarr; Stockist: capture bills, challans, slips, or packs — or add stock manually.</p>
         </div>
         <button class="btn btn-soft" id="btnStartManual">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
@@ -69,12 +69,11 @@
         </button>
       </div>
 
-      <!-- Quick Dashboard Overview -->
       <div class="stats-row" id="homeKpis">
-        <div class="stat-card clickable" data-jump="stock"><small>Products in Stock</small><strong id="kpiProducts">—</strong><span class="stat-sub">Tap to browse lots</span></div>
-        <div class="stat-card clickable" data-jump="register"><small>Estimated Bills</small><strong id="kpiBills">—</strong><span class="stat-sub">Party-wise register</span></div>
-        <div class="stat-card clickable" data-jump="register"><small>Total Billed</small><strong id="kpiBilled">—</strong><span class="stat-sub">Active bills</span></div>
-        <div class="stat-card clickable" data-jump="register"><small>Pending Due</small><strong id="kpiDue" style="color:var(--red)">—</strong><span class="stat-sub">From doctors</span></div>
+        <div class="stat-card clickable" data-jump="stock"><small>Products in Stock</small><strong id="kpiProducts">&mdash;</strong><span class="stat-sub">Tap to browse lots</span></div>
+        <div class="stat-card clickable" data-jump="register"><small>Estimated Bills</small><strong id="kpiBills">&mdash;</strong><span class="stat-sub">Stockist-wise register</span></div>
+        <div class="stat-card clickable" data-jump="register"><small>Total Billed</small><strong id="kpiBilled">&mdash;</strong><span class="stat-sub">Active bills</span></div>
+        <div class="stat-card clickable" data-jump="register"><small>Pending Due</small><strong id="kpiDue" style="color:var(--red)">&mdash;</strong><span class="stat-sub">From parties</span></div>
       </div>
 
       <div class="card">
@@ -89,7 +88,7 @@
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
           </div>
           <h3>Snap or drop your bill photos</h3>
-          <p>Printed company bills, delivery challans, handwritten slips, or medicine boxes/strips — you can mix multiple photos together.</p>
+          <p>Printed company bills, delivery challans, handwritten slips, or medicine boxes/strips — mix multiple photos freely.</p>
           <div class="upload-actions">
             <label class="btn btn-primary btn-lg" style="margin:0">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
@@ -112,7 +111,7 @@
         </div>
       </div>
 
-      <!-- Review & Commit Panel (AI or Manual) -->
+      <!-- Review & Commit Panel -->
       <div class="card" id="reviewCard" style="display:none;border-color:#99f6e4">
         <h2 class="card-title">
           <span id="reviewTitle">Review &amp; Confirm Stock Entry</span>
@@ -129,8 +128,8 @@
               <label class="field">Company (Source)
                 <input id="rvCompany" list="dlCompanies" placeholder="Supplier / Pharma Co.">
               </label>
-              <label class="field">Party (Receiving Stock) *
-                <input id="rvParty" list="dlParties" placeholder="Distributor / Party" required>
+              <label class="field">Stockist (Receiving Stock) *
+                <input id="rvStockist" list="dlStockists" placeholder="Distributor / Stockist" required>
               </label>
               <label class="field">Bill / Challan No.
                 <input id="rvBillNo" placeholder="e.g. INV-123">
@@ -175,7 +174,7 @@
                     <th class="num">Free</th>
                     <th class="num">Buy Rate</th>
                     <th class="num">MRP</th>
-                    <th class="num">Sale Rate</th>
+                    <th class="num">PTR</th>
                     <th class="num">Disc%</th>
                     <th class="num">GST%</th>
                     <th class="num">Line Total</th>
@@ -196,7 +195,6 @@
         </div>
       </div>
 
-      <!-- Recent Intake History -->
       <div class="card">
         <h2 class="card-title">
           <span>Recent Intake History</span>
@@ -208,7 +206,7 @@
               <tr>
                 <th>Doc</th>
                 <th>Date</th>
-                <th>Company &rarr; Party</th>
+                <th>Company &rarr; Stockist</th>
                 <th>Bill No.</th>
                 <th>Entry</th>
                 <th class="num">Items</th>
@@ -246,9 +244,9 @@
           <div class="toolbar-group" style="flex:1">
             <div class="search-wrap">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <input id="stockSearch" placeholder="Search product, batch, company, bill...">
+              <input id="stockSearch" placeholder="Search product, batch, company, stockist...">
             </div>
-            <select id="stockPartyFilter" style="max-width:210px"><option value="">All Parties</option></select>
+            <select id="stockStockistFilter" style="max-width:210px"><option value="">All Stockists</option></select>
             <label class="small" style="display:flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;color:var(--text-secondary);font-weight:600">
               <input type="checkbox" id="stockShowZero" style="width:16px;min-height:16px;accent-color:var(--brand)"> Show 0-stock
             </label>
@@ -259,38 +257,47 @@
       </div>
     </section>
 
-    <!-- ============ TAB 3: NEW BILL (Party -> Doctor Estimated Bill) ============ -->
+    <!-- ============ TAB 3: NEW BILL (Stockist -> Party Estimated Bill) ============ -->
     <section id="tab-newbill" class="tab-panel">
       <div class="section-intro">
         <div>
           <h2>Create Estimated Bill</h2>
-          <p>Select exact stock lots (sorted soonest expiry first) and generate a shareable PDF for doctor payment.</p>
+          <p>Stockist &rarr; Party: choose lots (soonest expiry first), set Bonus %, MRP, PTR, and generate PDF.</p>
         </div>
         <span class="badge badge-teal">Title: ESTIMATED BILL</span>
       </div>
 
       <div class="card">
         <div class="grid grid-4" style="margin-bottom:14px">
-          <label class="field">Party (Supplying Stock) *
-            <select id="nbParty"><option value="">Select Party...</option></select>
+          <label class="field">Stockist (Supplying Stock) *
+            <select id="nbStockist"><option value="">Select Stockist...</option></select>
           </label>
-          <label class="field">Doctor Name *
-            <input id="nbDoctor" list="dlDoctors" placeholder="Dr. Name (auto-creates if new)">
+          <label class="field">Party Name (Buyer) *
+            <input id="nbParty" list="dlParties" placeholder="Party name (auto-creates if new)">
           </label>
-          <label class="field">Clinic / Hospital
+          <label class="field">Clinic / Business
             <input id="nbClinic" placeholder="Optional">
           </label>
-          <label class="field">Doctor Phone (for WhatsApp)
+          <label class="field">Party Phone (for WhatsApp)
             <input id="nbPhone" placeholder="e.g. 9876543210">
           </label>
           <label class="field">Bill Date
             <input id="nbDate" type="date">
           </label>
-          <label class="field">Amount Paid Now (&#8377;)
+          <label class="field">First Payment Now (&#8377;)
             <input id="nbPaid" type="number" step="0.01" min="0" value="0">
           </label>
-          <label class="field" style="grid-column: span 2">Notes
-            <input id="nbNotes" placeholder="Optional payment or delivery note">
+          <label class="field">Payment Method
+            <select id="nbPayMethod">
+              <option value="Cash">Cash</option>
+              <option value="UPI">UPI</option>
+              <option value="Bank/NEFT">Bank / NEFT</option>
+              <option value="Cheque">Cheque</option>
+              <option value="Card">Card</option>
+            </select>
+          </label>
+          <label class="field">Notes
+            <input id="nbNotes" placeholder="Optional delivery/payment note">
           </label>
         </div>
 
@@ -302,9 +309,11 @@
           <table>
             <thead>
               <tr>
-                <th style="min-width:260px">Product / Batch / Expiry / Price / Avail</th>
+                <th style="min-width:240px">Product / Batch / Expiry / Avail</th>
                 <th class="num">Qty</th>
-                <th class="num">Rate (&#8377;)</th>
+                <th class="num">Bonus%</th>
+                <th class="num">MRP (&#8377;)</th>
+                <th class="num">PTR (&#8377;)</th>
                 <th class="num">Disc%</th>
                 <th class="num">GST%</th>
                 <th class="num">Amount</th>
@@ -316,10 +325,11 @@
         </div>
 
         <div style="margin-top:16px;display:flex;justify-content:space-between;align-items:flex-end;gap:14px;flex-wrap:wrap">
-          <div class="muted">Stock deducts automatically from the exact chosen lot with full backward traceability.</div>
+          <div class="muted">Bonus% deducts from (Qty &times; PTR) before Discount &amp; GST. Stock deducts from the exact lot.</div>
           <div class="totals-box" style="width:100%">
-            <div class="row"><span>Subtotal</span><strong id="nbSubtotal">&#8377;0.00</strong></div>
-            <div class="row"><span>Discount</span><span id="nbDiscount">&#8377;0.00</span></div>
+            <div class="row"><span>Subtotal (Qty &times; PTR)</span><strong id="nbSubtotal">&#8377;0.00</strong></div>
+            <div class="row"><span>Bonus Adjustment</span><span id="nbBonus" style="color:var(--green)">- &#8377;0.00</span></div>
+            <div class="row"><span>Discount</span><span id="nbDiscount">- &#8377;0.00</span></div>
             <div class="row"><span>GST / Tax</span><span id="nbTax">&#8377;0.00</span></div>
             <div class="row grand"><span>Net Payable</span><span id="nbNet">&#8377;0.00</span></div>
           </div>
@@ -333,12 +343,12 @@
       </div>
     </section>
 
-    <!-- ============ TAB 4: PARTY-WISE SALE REGISTER ============ -->
+    <!-- ============ TAB 4: STOCKIST-WISE SALE REGISTER ============ -->
     <section id="tab-register" class="tab-panel">
       <div class="section-intro">
         <div>
           <h2>Sale Register</h2>
-          <p>Track party-wise sales, doctor payments, pending dues, and resend bills via WhatsApp.</p>
+          <p>Stockist-wise sales, Party payment installments, bill revisions, and WhatsApp sharing.</p>
         </div>
         <button class="btn btn-sm" id="btnRegCsv">Export CSV</button>
       </div>
@@ -346,8 +356,8 @@
       <div class="card">
         <div class="toolbar">
           <div class="toolbar-group" style="flex:1">
+            <select id="regStockist" style="max-width:170px"><option value="">All Stockists</option></select>
             <select id="regParty" style="max-width:170px"><option value="">All Parties</option></select>
-            <select id="regDoctor" style="max-width:170px"><option value="">All Doctors</option></select>
             <select id="regStatus" style="max-width:140px">
               <option value="">All Status</option>
               <option value="UNPAID">Unpaid</option>
@@ -357,7 +367,7 @@
             </select>
             <input type="date" id="regFrom" style="max-width:150px" title="From Date">
             <input type="date" id="regTo" style="max-width:150px" title="To Date">
-            <input id="regSearch" placeholder="Bill # / Doctor..." style="max-width:180px">
+            <input id="regSearch" placeholder="Bill # / Party..." style="max-width:180px">
             <button class="btn btn-sm btn-primary" id="btnRegRefresh">Apply</button>
           </div>
         </div>
@@ -368,8 +378,8 @@
               <tr>
                 <th>Bill No.</th>
                 <th>Date</th>
+                <th>Stockist</th>
                 <th>Party</th>
-                <th>Doctor</th>
                 <th class="num">Items</th>
                 <th class="num">Net Total</th>
                 <th class="num">Paid</th>
@@ -384,13 +394,19 @@
       </div>
     </section>
 
-    <!-- ============ TAB 5: SETTINGS & AI GUARD ============ -->
+    <!-- ============ TAB 5: SETTINGS, TEAM & SYNC ============ -->
     <section id="tab-settings" class="tab-panel">
       <div class="section-intro">
         <div>
-          <h2>Settings &amp; Cloud Sync</h2>
-          <p>Customize your bill header and monitor Google Drive sync &amp; AI usage safeguards.</p>
+          <h2>Settings, Team &amp; Cloud Sync</h2>
+          <p>Manage your workspace account, invite staff, bill header, Drive sync, and AI safeguards.</p>
         </div>
+        <button class="btn btn-sm btn-danger" id="btnSignOut">Sign Out</button>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Workspace &amp; Team Access <span class="badge badge-teal" id="teamRoleBadge">OWNER</span></h2>
+        <div id="teamBox" class="muted">Loading...</div>
       </div>
 
       <div class="card">
@@ -427,7 +443,7 @@
     </section>
   </main>
 
-  <!-- Bottom mobile nav with crisp vector icons -->
+  <!-- Bottom mobile nav -->
   <nav class="bottom-nav" aria-label="Mobile navigation">
     <button class="active" data-tab="intake">
       <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg></span>
@@ -453,7 +469,7 @@
 
   <!-- Shared Modal -->
   <div class="modal-backdrop" id="modalBackdrop">
-    <div class="modal">
+    <div class="modal modal-wide">
       <div class="modal-head">
         <h2 id="modalTitle">Details</h2>
         <button class="btn btn-sm" id="btnCloseModal">Close</button>
@@ -462,32 +478,60 @@
     </div>
   </div>
 
-  <!-- Passcode Lock Screen -->
+  <!-- Multi-User Sign In / Create Account Modal -->
   <div class="modal-backdrop" id="lockOverlay">
     <div class="modal lock-card" id="lockCard">
       <div class="lock-icon">
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
       </div>
       <h2 style="margin:0 0 4px;font-size:20px;font-weight:800;letter-spacing:-0.025em">Inventory Manager</h2>
-      <p class="muted" style="margin:0">Enter your passcode to unlock your stocks &amp; bills.</p>
-      <div class="pw-wrap">
-        <input id="lockPasscode" type="password" placeholder="Enter passcode" autocomplete="current-password">
-        <button type="button" class="pw-toggle" id="btnTogglePw" aria-label="Show or hide passcode">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-        </button>
+      <p class="muted" style="margin:0 0 14px">Sign in or create your own isolated workspace.</p>
+
+      <div class="auth-tabs">
+        <button type="button" class="auth-tab active" data-auth-mode="login">Sign In</button>
+        <button type="button" class="auth-tab" data-auth-mode="register" id="authTabRegister">Create Account</button>
       </div>
-      <button class="btn btn-primary btn-lg" id="btnUnlock" style="width:100%">Unlock App</button>
+
+      <div id="authLoginPane">
+        <input id="loginUsername" placeholder="Username or email" autocomplete="username" style="margin-bottom:8px">
+        <div class="pw-wrap" style="margin:0 0 10px">
+          <input id="loginPassword" type="password" placeholder="Password" autocomplete="current-password" style="text-align:left;letter-spacing:normal;font-size:13.5px">
+          <button type="button" class="pw-toggle" id="btnTogglePw" aria-label="Show password">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+        </div>
+        <button class="btn btn-primary btn-lg" id="btnLoginSubmit" style="width:100%">Sign In</button>
+
+        <div id="legacyPassWrap" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">
+          <div class="small muted" style="margin-bottom:6px">Owner quick passcode unlock:</div>
+          <div style="display:flex;gap:6px">
+            <input id="lockPasscode" type="password" placeholder="Owner passcode">
+            <button class="btn btn-soft" id="btnUnlock">Go</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="authRegisterPane" style="display:none;text-align:left">
+        <div class="grid" style="gap:8px;margin-bottom:10px">
+          <input id="regName" placeholder="Your full name">
+          <input id="regBizName" placeholder="Business name (leave blank if joining team)">
+          <input id="regUsername" placeholder="Username or email (min 3 chars)" autocomplete="username">
+          <input id="regPassword" type="password" placeholder="Password (min 6 chars)" autocomplete="new-password">
+          <input id="regInvite" placeholder="Team invite code (optional)">
+        </div>
+        <button class="btn btn-primary btn-lg" id="btnRegisterSubmit" style="width:100%">Create Workspace</button>
+      </div>
+
       <div id="lockErr" class="small" style="color:var(--red);margin-top:10px;font-weight:600"></div>
     </div>
   </div>
 
-  <!-- Autocomplete Datalists -->
   <datalist id="dlCompanies"></datalist>
+  <datalist id="dlStockists"></datalist>
   <datalist id="dlParties"></datalist>
-  <datalist id="dlDoctors"></datalist>
   <datalist id="dlProducts"></datalist>
 
   <div class="toast" id="toast"></div>
-  <script src="/static/app.js?v=3"></script>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>

@@ -1,4 +1,9 @@
-"""Zero-SQLite in-memory + temp-cache data store backed by Google Drive event log & snapshots."""
+"""Multi-tenant in-memory + temp-cache store backed by structured Google Drive (zero SQLite).
+
+Schema v2 terminology:
+  Company -> Stockist (holds incoming stock) -> Party (buyer receiving Estimated Bills).
+Existing schema v1 state (`parties` -> `stockists`, `doctors` -> `parties`) migrates seamlessly once.
+"""
 from __future__ import annotations
 
 import copy
@@ -14,22 +19,19 @@ from pathlib import Path
 from typing import Any
 
 from .config import (
-    BILLS_DIR,
+    APP_CACHE_DIR,
     COMPACT_EVERY_N_EVENTS,
     DEFAULT_BUSINESS_NAME,
-    EVENTS_CACHE_DIR,
     GDRIVE_CLIENT_ID,
     GDRIVE_CLIENT_SECRET,
     GDRIVE_CONFIGURED,
     GDRIVE_REFRESH_TOKEN,
     GDRIVE_ROOT_FOLDER_ID,
     GDRIVE_ROOT_FOLDER_NAME,
-    PENDING_FILES_MANIFEST,
     REMOTE_CHECK_INTERVAL_SEC,
-    STATE_CACHE_FILE,
     STORAGE_MODE,
     SYNC_INTERVAL_SEC,
-    UPLOADS_DIR,
+    SYNC_WRITE_THROUGH,
 )
 from .gdrive_client import GoogleDriveClient
 
@@ -41,14 +43,13 @@ DRIVE_BILLS_DIR = "bills"
 DRIVE_PHOTOS_DIR = "intake_photos"
 
 
-def slugify_name(value: str | None, max_len: int = 28) -> str:
-    """Produce a clean human-readable folder/file label for Google Drive."""
-    s = re.sub(r"[^A-Za-z0-9]+", "-", (value or "").strip()).strip("-")
-    return (s[:max_len].strip("-") or "NA")
-
-
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def slugify_name(value: str | None, max_len: int = 28) -> str:
+    s = re.sub(r"[^A-Za-z0-9]+", "-", (value or "").strip()).strip("-")
+    return (s[:max_len].strip("-") or "NA")
 
 
 def normalize_text(value: str | None) -> str:
@@ -132,16 +133,50 @@ def round_qty(value: Any, default: float = 0.0) -> float:
         return default
 
 
-def _empty_state() -> dict[str, Any]:
+def calc_bill_line_amounts(
+    qty: float, ptr: float, bonus_pct: float, discount_pct: float, gst_pct: float
+) -> dict[str, float]:
+    """Gross = qty * PTR; Bonus% applied first, then Discount%, then GST%."""
+    gross = qty * ptr
+    bonus_amt = gross * (bonus_pct / 100.0)
+    after_bonus = gross - bonus_amt
+    disc_amt = after_bonus * (discount_pct / 100.0)
+    taxable = after_bonus - disc_amt
+    tax_amt = taxable * (gst_pct / 100.0)
+    return {
+        "gross": round_money(gross),
+        "bonus_amount": round_money(bonus_amt),
+        "discount_amount": round_money(disc_amt),
+        "tax_amount": round_money(tax_amt),
+        "line_total": round_money(taxable + tax_amt),
+    }
+
+
+def _recompute_payment_totals(bill: dict[str, Any]) -> None:
+    net = round_money(bill.get("net_total"))
+    paid = round_money(sum(float(p.get("amount") or 0.0) for p in bill.get("payments") or []))
+    paid = max(paid, 0.0)
+    bill["amount_paid"] = paid
+    if bill.get("is_void"):
+        bill["payment_status"] = "VOID"
+    elif paid >= net and net > 0:
+        bill["payment_status"] = "PAID"
+    elif paid > 0:
+        bill["payment_status"] = "PARTIAL"
+    else:
+        bill["payment_status"] = "UNPAID"
+
+
+def _empty_state(business_name: str = "") -> dict[str, Any]:
     now = utc_now_iso()
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "last_event_seq": 0,
         "snapshot_event_seq": 0,
         "counters": {
             "company_id": 0,
+            "stockist_id": 0,
             "party_id": 0,
-            "doctor_id": 0,
             "product_id": 0,
             "doc_id": 0,
             "image_id": 0,
@@ -150,18 +185,19 @@ def _empty_state() -> dict[str, Any]:
             "bill_id": 0,
             "bill_number": 0,
             "sale_item_id": 0,
+            "payment_id": 0,
             "movement_id": 0,
             "usage_id": 0,
         },
         "settings": {
-            "business_name": DEFAULT_BUSINESS_NAME,
+            "business_name": business_name or DEFAULT_BUSINESS_NAME,
             "business_address": "",
             "business_phone": "",
             "payment_footer": "This is an Estimated Bill issued for payment settlement.",
         },
-        "companies": {},          # str(id) -> dict
-        "parties": {},
-        "doctors": {},
+        "companies": {},
+        "stockists": {},          # Formerly `parties` (holds incoming stock from Company)
+        "parties": {},            # Formerly `doctors` (receives Estimated Bill for payment)
         "products": {},
         "source_documents": {},
         "source_document_images": {},
@@ -169,10 +205,121 @@ def _empty_state() -> dict[str, Any]:
         "stock_lots": {},
         "sale_bills": {},
         "sale_bill_items": {},
-        "stock_movements": [],    # append-only list
-        "ai_usage_log": [],       # append-only list
+        "stock_movements": [],
+        "ai_usage_log": [],
         "updated_at": now,
     }
+
+
+def migrate_state_v1_to_v2(raw: dict[str, Any]) -> dict[str, Any]:
+    """One-time safe migration: v1 (parties=suppliers, doctors=buyers) -> v2 (stockists, parties)."""
+    if int(raw.get("schema_version") or 1) >= 2:
+        base = _empty_state()
+        base.update(raw)
+        for k, v in _empty_state()["counters"].items():
+            base["counters"].setdefault(k, v)
+        return base
+
+    st = _empty_state()
+    st["last_event_seq"] = int(raw.get("last_event_seq") or 0)
+    st["snapshot_event_seq"] = int(raw.get("snapshot_event_seq") or 0)
+    st["settings"] = raw.get("settings") or st["settings"]
+    st["companies"] = copy.deepcopy(raw.get("companies") or {})
+    st["products"] = copy.deepcopy(raw.get("products") or {})
+    st["source_document_images"] = copy.deepcopy(raw.get("source_document_images") or {})
+    st["source_document_items"] = copy.deepcopy(raw.get("source_document_items") or {})
+    st["stock_movements"] = copy.deepcopy(raw.get("stock_movements") or [])
+    st["ai_usage_log"] = copy.deepcopy(raw.get("ai_usage_log") or [])
+    st["updated_at"] = raw.get("updated_at") or utc_now_iso()
+
+    old_c = raw.get("counters") or {}
+    st["counters"].update(
+        {
+            "company_id": int(old_c.get("company_id") or 0),
+            "stockist_id": int(old_c.get("party_id") or 0),
+            "party_id": int(old_c.get("doctor_id") or 0),
+            "product_id": int(old_c.get("product_id") or 0),
+            "doc_id": int(old_c.get("doc_id") or 0),
+            "image_id": int(old_c.get("image_id") or 0),
+            "line_id": int(old_c.get("line_id") or 0),
+            "lot_id": int(old_c.get("lot_id") or 0),
+            "bill_id": int(old_c.get("bill_id") or 0),
+            "bill_number": int(old_c.get("bill_number") or 0),
+            "sale_item_id": int(old_c.get("sale_item_id") or 0),
+            "payment_id": 0,
+            "movement_id": int(old_c.get("movement_id") or 0),
+            "usage_id": int(old_c.get("usage_id") or 0),
+        }
+    )
+
+    # old parties -> new stockists
+    for k, p in (raw.get("parties") or {}).items():
+        nc = copy.deepcopy(p)
+        nc["stockist_id"] = int(nc.pop("party_id", k))
+        st["stockists"][str(nc["stockist_id"])] = nc
+
+    # old doctors -> new parties
+    for k, d in (raw.get("doctors") or {}).items():
+        np = copy.deepcopy(d)
+        np["party_id"] = int(np.pop("doctor_id", k))
+        st["parties"][str(np["party_id"])] = np
+
+    # source_documents & stock_lots: party_id -> stockist_id
+    for k, sd in (raw.get("source_documents") or {}).items():
+        nsd = copy.deepcopy(sd)
+        nsd["stockist_id"] = nsd.pop("party_id", None)
+        nsd["stockist_name_raw"] = nsd.pop("party_name_raw", "")
+        st["source_documents"][k] = nsd
+
+    for k, lot in (raw.get("stock_lots") or {}).items():
+        nl = copy.deepcopy(lot)
+        nl["stockist_id"] = nl.pop("party_id", None)
+        st["stock_lots"][k] = nl
+
+    # sale_bills: old party_id->stockist_id, old doctor_id->party_id, add payments & modification_log
+    pay_id = 0
+    for k, b in (raw.get("sale_bills") or {}).items():
+        nb = copy.deepcopy(b)
+        old_stockist = nb.pop("party_id", None)
+        old_party = nb.pop("doctor_id", None)
+        nb["stockist_id"] = old_stockist
+        nb["party_id"] = old_party
+        nb.setdefault("bonus_total", 0.0)
+        nb.setdefault("revision_no", 1)
+        nb.setdefault("modification_log", [])
+        payments = list(nb.get("payments") or [])
+        amt = round_money(nb.get("amount_paid"))
+        if not payments and amt > 0:
+            pay_id += 1
+            payments.append(
+                {
+                    "payment_id": pay_id,
+                    "date": nb.get("bill_date") or date.today().isoformat(),
+                    "amount": amt,
+                    "method": "Cash/Other",
+                    "reference": "",
+                    "note": nb.get("payment_notes") or "Initial payment (migrated)",
+                    "recorded_by": "Owner",
+                    "is_reversal": False,
+                    "reverses_payment_id": None,
+                    "created_at": nb.get("updated_at") or nb.get("created_at") or utc_now_iso(),
+                }
+            )
+        nb["payments"] = payments
+        _recompute_payment_totals(nb)
+        st["sale_bills"][k] = nb
+    st["counters"]["payment_id"] = pay_id
+
+    for k, si in (raw.get("sale_bill_items") or {}).items():
+        nsi = copy.deepcopy(si)
+        if "ptr" not in nsi:
+            nsi["ptr"] = round_money(nsi.pop("rate", 0))
+        nsi.setdefault("bonus_pct", 0.0)
+        nsi.setdefault("bonus_amount", 0.0)
+        st["sale_bill_items"][k] = nsi
+
+    st["schema_version"] = 2
+    return st
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
@@ -183,24 +330,35 @@ def _atomic_write_json(path: Path, data: Any) -> None:
 
 
 class InventoryStore:
-    """
-    Fast in-memory state + local temp cache + immutable event log + background Google Drive sync.
-    No SQLite is used anywhere.
-    """
+    """Fast per-tenant store with isolated cache dir & Drive folder prefix."""
 
     def __init__(
         self,
+        tenant_id: str = "default",
         drive_client: GoogleDriveClient | None = None,
         start_worker: bool = True,
         write_through: bool | None = None,
+        cache_base_dir: Path | None = None,
+        business_name: str = "",
     ) -> None:
-        from .config import SYNC_WRITE_THROUGH
+        self.tenant_id = tenant_id or "default"
+        # Existing "default" workspace stays right in root folders so zero existing Drive files move!
+        self.remote_prefix = "" if self.tenant_id == "default" else f"tenants/{self.tenant_id}"
+        self.cache_dir = (cache_base_dir or (APP_CACHE_DIR / "tenants" / self.tenant_id))
+        self.uploads_dir = self.cache_dir / "uploads"
+        self.staging_dir = self.uploads_dir / "_staging"
+        self.bills_dir = self.cache_dir / "bills"
+        self.events_cache_dir = self.cache_dir / "events_pending"
+        self.state_cache_file = self.cache_dir / "state_cache.json"
+        self.pending_files_manifest = self.cache_dir / "pending_uploads.json"
+        for d in (self.cache_dir, self.uploads_dir, self.staging_dir, self.bills_dir, self.events_cache_dir):
+            d.mkdir(parents=True, exist_ok=True)
 
         self._lock = threading.RLock()
         self._sync_event = threading.Event()
         self._stop_event = threading.Event()
         self._worker: threading.Thread | None = None
-        self._state: dict[str, Any] = _empty_state()
+        self._state: dict[str, Any] = _empty_state(business_name=business_name)
         self._pending_files: list[dict[str, Any]] = []
         self._pending_staging_deletes: list[str] = []
         self._state_file_id: str = ""
@@ -212,22 +370,12 @@ class InventoryStore:
         self._initialized = False
         self.write_through = SYNC_WRITE_THROUGH if write_through is None else write_through
         self._start_worker = start_worker and (not self.write_through)
+        self.drive: GoogleDriveClient | None = drive_client
+        self.mode = "gdrive" if drive_client is not None else "local_temp"
 
-        if drive_client is not None:
-            self.drive: GoogleDriveClient | None = drive_client
-            self.mode = "gdrive"
-        elif STORAGE_MODE == "gdrive" and GDRIVE_CONFIGURED:
-            self.drive = GoogleDriveClient(
-                client_id=GDRIVE_CLIENT_ID,
-                client_secret=GDRIVE_CLIENT_SECRET,
-                refresh_token=GDRIVE_REFRESH_TOKEN,
-                root_folder_id=GDRIVE_ROOT_FOLDER_ID,
-                root_folder_name=GDRIVE_ROOT_FOLDER_NAME,
-            )
-            self.mode = "gdrive"
-        else:
-            self.drive = None
-            self.mode = "local_temp"
+    def _rpath(self, rel: str) -> str:
+        clean = rel.strip("/")
+        return f"{self.remote_prefix}/{clean}" if self.remote_prefix else clean
 
     def init(self) -> None:
         with self._lock:
@@ -235,11 +383,11 @@ class InventoryStore:
                 return
             self._load_pending_files_manifest()
             loaded = False
+            needs_migration_compact = False
 
-            # 1) When connected to Google Drive, pull latest snapshot + replay unmerged events
             if self.drive is not None:
                 try:
-                    self._pull_from_drive()
+                    needs_migration_compact = self._pull_from_drive()
                     loaded = True
                     self._last_sync_at = utc_now_iso()
                     self._last_pull_ts = time.time()
@@ -247,29 +395,31 @@ class InventoryStore:
                 except Exception as exc:
                     self._last_error = f"Initial Drive pull failed (using local cache): {exc}"
 
-            # 2) Fall back to fast local temp cache if Drive unavailable or in local_temp mode
-            if not loaded and STATE_CACHE_FILE.exists():
+            if not loaded and self.state_cache_file.exists():
                 try:
-                    raw = json.loads(STATE_CACHE_FILE.read_text(encoding="utf-8"))
-                    base = _empty_state()
-                    base.update(raw)
-                    self._state = base
-                    loaded = True
+                    raw = json.loads(self.state_cache_file.read_text(encoding="utf-8"))
+                    if int(raw.get("schema_version") or 1) < 2:
+                        needs_migration_compact = True
+                    self._state = migrate_state_v1_to_v2(raw)
                 except Exception:
                     self._state = _empty_state()
 
-            # 3) Replay any pending local events not yet reflected in state
             self._replay_local_pending_events()
-            _atomic_write_json(STATE_CACHE_FILE, self._state)
+            _atomic_write_json(self.state_cache_file, self._state)
             self._initialized = True
+
+        if needs_migration_compact and self.drive is not None:
+            try:
+                self.sync_now(force_compact=True)
+            except Exception:
+                pass
 
         if self._start_worker and self.drive is not None and self._worker is None:
             self._stop_event.clear()
-            self._worker = threading.Thread(target=self._sync_loop, name="gdrive-sync-worker", daemon=True)
+            self._worker = threading.Thread(target=self._sync_loop, name=f"gdrive-sync-{self.tenant_id}", daemon=True)
             self._worker.start()
 
     def shutdown(self) -> None:
-        """Flush pending events/files to Google Drive gracefully before exit."""
         if self.drive is not None:
             try:
                 self.sync_now(force_compact=self._uncompacted_event_count() > 0)
@@ -282,120 +432,129 @@ class InventoryStore:
         self._worker = None
 
     def _load_pending_files_manifest(self) -> None:
-        if PENDING_FILES_MANIFEST.exists():
+        if self.pending_files_manifest.exists():
             try:
-                self._pending_files = json.loads(PENDING_FILES_MANIFEST.read_text(encoding="utf-8"))
+                self._pending_files = json.loads(self.pending_files_manifest.read_text(encoding="utf-8"))
             except Exception:
                 self._pending_files = []
-        else:
-            self._pending_files = []
 
     def _save_pending_files_manifest(self) -> None:
-        _atomic_write_json(PENDING_FILES_MANIFEST, self._pending_files)
+        _atomic_write_json(self.pending_files_manifest, self._pending_files)
 
-    def _pull_from_drive(self) -> None:
+    def _pull_from_drive(self) -> bool:
+        """Pull state + replay events. Returns True if schema v1->v2 migration occurred."""
         assert self.drive is not None
         self.drive.ensure_root_folder()
-        state_file = self.drive.find_file(DRIVE_STATE_NAME, DRIVE_SYSTEM_DIR)
+        sys_dir = self._rpath(DRIVE_SYSTEM_DIR)
+        events_dir = self._rpath(DRIVE_EVENTS_DIR)
+        state_file = self.drive.find_file(DRIVE_STATE_NAME, sys_dir)
+        migrated = False
         if state_file:
             self._state_file_id = state_file["id"]
-            raw = self.drive.download_bytes(state_file["id"])
-            loaded = json.loads(raw.decode("utf-8"))
+            loaded = json.loads(self.drive.download_bytes(state_file["id"]).decode("utf-8"))
             drive_meta = loaded.pop("drive_meta", None) or {}
             if drive_meta.get("folder_cache"):
                 self.drive.seed_folder_cache(drive_meta["folder_cache"])
-            base = _empty_state()
-            base.update(loaded)
-            self._state = base
+            old_ver = int(loaded.get("schema_version") or 1)
+            raw_before_replay = loaded
+            if old_ver >= 2:
+                self._state = migrate_state_v1_to_v2(loaded)
+                seen_seq = int(self._state.get("last_event_seq", 0))
+            else:
+                seen_seq = int(raw_before_replay.get("last_event_seq") or 0)
         else:
-            self._state = _empty_state()
+            raw_before_replay = _empty_state()
+            old_ver = 2
+            seen_seq = 0
 
-        # Replay any immutable event files newer than state.json (parallel download if multiple!)
-        event_files = self.drive.list_files(DRIVE_EVENTS_DIR)
-        to_fetch: list[dict[str, Any]] = []
-        seen_seq = int(self._state.get("last_event_seq", 0))
+        event_files = self.drive.list_files(events_dir)
+        to_fetch = []
         for ef in sorted(event_files, key=lambda f: f.get("name", "")):
-            name = ef.get("name", "")
-            m = re.match(r"^(\d+)_", name)
+            m = re.match(r"^(\d+)_", ef.get("name", ""))
             seq_hint = int(m.group(1)) if m else 0
             if seq_hint and seq_hint <= seen_seq:
                 continue
             to_fetch.append(ef)
+
+        downloaded: list[bytes] = []
         if to_fetch:
             if len(to_fetch) == 1:
                 downloaded = [self.drive.download_bytes(to_fetch[0]["id"])]
             else:
                 with ThreadPoolExecutor(max_workers=4) as pool:
                     downloaded = list(pool.map(lambda f: self.drive.download_bytes(f["id"]), to_fetch))
+
+        if old_ver < 2:
+            # Replay any v1 events onto v1 state FIRST, THEN run single clean v1->v2 migration!
+            self._state = raw_before_replay
             for ev_bytes in downloaded:
-                self._apply_event(json.loads(ev_bytes.decode("utf-8")))
+                ev = json.loads(ev_bytes.decode("utf-8"))
+                self._apply_event(ev, legacy_v1=True)
+            self._state = migrate_state_v1_to_v2(self._state)
+            migrated = True
+        else:
+            for ev_bytes in downloaded:
+                ev = json.loads(ev_bytes.decode("utf-8"))
+                # Handle mixed transition if a v1 event arrives after snapshot
+                if int(ev.get("schema_version") or 1) < 2 and ev.get("type") in ("intake_committed", "sale_created"):
+                    self._apply_event(ev, translate_v1_to_v2=True)
+                else:
+                    self._apply_event(ev)
+        return migrated
 
     def _replay_local_pending_events(self) -> None:
-        pending = sorted(EVENTS_CACHE_DIR.glob("*.json"))
-        for p in pending:
+        for p in sorted(self.events_cache_dir.glob("*.json")):
             try:
-                event = json.loads(p.read_text(encoding="utf-8"))
-                if int(event.get("seq", 0)) > int(self._state.get("last_event_seq", 0)):
-                    self._apply_event(event)
+                ev = json.loads(p.read_text(encoding="utf-8"))
+                if int(ev.get("seq", 0)) > int(self._state.get("last_event_seq", 0)):
+                    self._apply_event(ev)
             except Exception:
                 continue
 
     def _uncompacted_event_count(self) -> int:
         return int(self._state.get("last_event_seq", 0)) - int(self._state.get("snapshot_event_seq", 0))
 
-    def _next_id(self, state: dict[str, Any], counter_name: str) -> int:
-        val = int(state["counters"].get(counter_name, 0)) + 1
-        state["counters"][counter_name] = val
-        return val
-
     def ensure_ready(self, check_remote: bool = False) -> None:
-        """Guarantee initialized state (safe when serverless runtimes skip lifespan startup)."""
         if not self._initialized:
             self.init()
             return
         if check_remote and self.write_through and self.drive is not None:
-            # Single-user app: check remote Drive at most once per REMOTE_CHECK_INTERVAL_SEC (60s default)
             if time.time() - self._last_pull_ts > REMOTE_CHECK_INTERVAL_SEC:
                 with self._lock:
                     try:
-                        event_files = self.drive.list_files(DRIVE_EVENTS_DIR)
-                        new_efs = []
+                        event_files = self.drive.list_files(self._rpath(DRIVE_EVENTS_DIR))
                         seen_seq = int(self._state.get("last_event_seq", 0))
-                        for ef in event_files:
-                            m = re.match(r"^(\d+)_", ef.get("name", ""))
-                            seq_hint = int(m.group(1)) if m else 0
-                            if seq_hint and seq_hint <= seen_seq:
-                                continue
-                            new_efs.append(ef)
+                        new_efs = [
+                            ef for ef in event_files
+                            if not ((m := re.match(r"^(\d+)_", ef.get("name", ""))) and int(m.group(1)) <= seen_seq)
+                        ]
                         for ef in sorted(new_efs, key=lambda f: f.get("name", "")):
-                            ev_bytes = self.drive.download_bytes(ef["id"])
-                            self._apply_event(json.loads(ev_bytes.decode("utf-8")))
+                            self._apply_event(json.loads(self.drive.download_bytes(ef["id"]).decode("utf-8")))
                         self._last_pull_ts = time.time()
                     except Exception:
                         pass
 
     def flush_if_write_through(self) -> None:
-        """On serverless platforms (Vercel), flush immediately before returning HTTP response."""
         if self.write_through and self.drive is not None:
             self.sync_now(force_compact=False)
 
     def _record_event(
         self, event_type: str, payload: dict[str, Any], sync_immediately: bool = True
     ) -> dict[str, Any]:
-        """Persist immutable event to temp cache immediately, apply in memory, wake/flush Drive sync."""
         seq = int(self._state.get("last_event_seq", 0)) + 1
         event = {
+            "schema_version": 2,
             "seq": seq,
             "event_id": uuid.uuid4().hex[:12],
             "type": event_type,
             "timestamp": utc_now_iso(),
             "payload": payload,
         }
-        ev_file = EVENTS_CACHE_DIR / f"{seq:08d}_{event['event_id']}.json"
+        ev_file = self.events_cache_dir / f"{seq:08d}_{event['event_id']}.json"
         if self.drive is not None:
             _atomic_write_json(ev_file, event)
         self._apply_event(event)
-        _atomic_write_json(STATE_CACHE_FILE, self._state)
+        _atomic_write_json(self.state_cache_file, self._state)
         if self.write_through and self.drive is not None:
             if sync_immediately:
                 self.sync_now(force_compact=False)
@@ -403,7 +562,9 @@ class InventoryStore:
             self._sync_event.set()
         return event
 
-    def _apply_event(self, event: dict[str, Any]) -> None:
+    def _apply_event(
+        self, event: dict[str, Any], legacy_v1: bool = False, translate_v1_to_v2: bool = False
+    ) -> None:
         seq = int(event["seq"])
         if seq <= int(self._state.get("last_event_seq", 0)):
             return
@@ -416,22 +577,33 @@ class InventoryStore:
 
         elif etype == "intake_committed":
             for ent_key, id_field, item in p.get("new_entities", []):
-                s[ent_key][str(item[id_field])] = item
+                if translate_v1_to_v2 and ent_key == "parties":
+                    item = copy.deepcopy(item)
+                    item["stockist_id"] = item.pop("party_id")
+                    s["stockists"][str(item["stockist_id"])] = item
+                else:
+                    s[ent_key][str(item[id_field])] = item
             for prod in p.get("new_or_updated_products", []):
                 s["products"][str(prod["product_id"])] = prod
-            doc = p["doc"]
+            doc = copy.deepcopy(p["doc"])
+            if translate_v1_to_v2:
+                doc["stockist_id"] = doc.pop("party_id", None)
+                doc["stockist_name_raw"] = doc.pop("party_name_raw", "")
             s["source_documents"][str(doc["doc_id"])] = doc
             for img in p.get("images", []):
                 s["source_document_images"][str(img["image_id"])] = img
             for line in p.get("lines", []):
                 s["source_document_items"][str(line["line_id"])] = line
             for lot in p.get("lots", []):
-                s["stock_lots"][str(lot["lot_id"])] = lot
+                lc = copy.deepcopy(lot)
+                if translate_v1_to_v2:
+                    lc["stockist_id"] = lc.pop("party_id", None)
+                s["stock_lots"][str(lc["lot_id"])] = lc
             for mv in p.get("movements", []):
                 s["stock_movements"].append(mv)
-            # Update counters to max seen
             for c_name, c_val in p.get("counters", {}).items():
-                s["counters"][c_name] = max(int(s["counters"].get(c_name, 0)), int(c_val))
+                mapped = "stockist_id" if (translate_v1_to_v2 and c_name == "party_id") else ("party_id" if (translate_v1_to_v2 and c_name == "doctor_id") else c_name)
+                s["counters"][mapped] = max(int(s["counters"].get(mapped, 0)), int(c_val))
 
         elif etype == "stock_adjusted":
             s["stock_movements"].append(p["movement"])
@@ -439,15 +611,39 @@ class InventoryStore:
 
         elif etype == "sale_created":
             for ent_key, id_field, item in p.get("new_entities", []):
-                s[ent_key][str(item[id_field])] = item
-            bill = p["bill"]
+                if translate_v1_to_v2 and ent_key == "doctors":
+                    item = copy.deepcopy(item)
+                    item["party_id"] = item.pop("doctor_id")
+                    s["parties"][str(item["party_id"])] = item
+                elif translate_v1_to_v2 and ent_key == "parties":
+                    item = copy.deepcopy(item)
+                    item["stockist_id"] = item.pop("party_id")
+                    s["stockists"][str(item["stockist_id"])] = item
+                else:
+                    s[ent_key][str(item[id_field])] = item
+            bill = copy.deepcopy(p["bill"])
+            if translate_v1_to_v2:
+                old_stk = bill.pop("party_id", None)
+                old_pty = bill.pop("doctor_id", None)
+                bill["stockist_id"] = old_stk
+                bill["party_id"] = old_pty
+                bill.setdefault("bonus_total", 0.0)
+                bill.setdefault("revision_no", 1)
+                bill.setdefault("payments", [])
+                bill.setdefault("modification_log", [])
             s["sale_bills"][str(bill["bill_id"])] = bill
             for it in p.get("items", []):
-                s["sale_bill_items"][str(it["sale_item_id"])] = it
+                ic = copy.deepcopy(it)
+                if translate_v1_to_v2 and "ptr" not in ic:
+                    ic["ptr"] = round_money(ic.pop("rate", 0))
+                    ic.setdefault("bonus_pct", 0.0)
+                    ic.setdefault("bonus_amount", 0.0)
+                s["sale_bill_items"][str(ic["sale_item_id"])] = ic
             for mv in p.get("movements", []):
                 s["stock_movements"].append(mv)
             for c_name, c_val in p.get("counters", {}).items():
-                s["counters"][c_name] = max(int(s["counters"].get(c_name, 0)), int(c_val))
+                mapped = "stockist_id" if (translate_v1_to_v2 and c_name == "party_id") else ("party_id" if (translate_v1_to_v2 and c_name == "doctor_id") else c_name)
+                s["counters"][mapped] = max(int(s["counters"].get(mapped, 0)), int(c_val))
 
         elif etype == "sale_pdf_updated":
             bid = str(p["bill_id"])
@@ -455,14 +651,39 @@ class InventoryStore:
                 s["sale_bills"][bid]["pdf_rel_path"] = p["pdf_rel_path"]
                 s["sale_bills"][bid]["updated_at"] = p["updated_at"]
 
+        elif etype == "payment_recorded":
+            bid = str(p["bill_id"])
+            if bid in s["sale_bills"]:
+                b = s["sale_bills"][bid]
+                b.setdefault("payments", []).append(p["payment"])
+                _recompute_payment_totals(b)
+                b["updated_at"] = p["updated_at"]
+                s["counters"]["payment_id"] = max(int(s["counters"].get("payment_id", 0)), int(p["payment"]["payment_id"]))
+
         elif etype == "payment_updated":
+            # Legacy v1 event compatibility
             bid = str(p["bill_id"])
             if bid in s["sale_bills"]:
                 b = s["sale_bills"][bid]
                 b["amount_paid"] = p["amount_paid"]
                 b["payment_status"] = p["payment_status"]
-                b["payment_notes"] = p["payment_notes"]
+                b["payment_notes"] = p.get("payment_notes", "")
                 b["updated_at"] = p["updated_at"]
+
+        elif etype == "sale_modified":
+            for ent_key, id_field, item in p.get("new_entities", []):
+                s[ent_key][str(item[id_field])] = item
+            bid = str(p["bill"]["bill_id"])
+            s["sale_bills"][bid] = p["bill"]
+            # Replace line items for this bill only
+            for k in [k for k, v in s["sale_bill_items"].items() if int(v["bill_id"]) == int(bid)]:
+                del s["sale_bill_items"][k]
+            for it in p["items"]:
+                s["sale_bill_items"][str(it["sale_item_id"])] = it
+            for mv in p.get("movements", []):
+                s["stock_movements"].append(mv)
+            for c_name, c_val in p.get("counters", {}).items():
+                s["counters"][c_name] = max(int(s["counters"].get(c_name, 0)), int(c_val))
 
         elif etype == "sale_voided":
             bid = str(p["bill_id"])
@@ -483,32 +704,27 @@ class InventoryStore:
         s["last_event_seq"] = seq
         s["updated_at"] = event["timestamp"]
 
-    # ---------- Background Google Drive Sync ----------
+    # ---------- Fast Parallel Drive Sync ----------
 
     def queue_file_upload(
-        self,
-        local_path: Path,
-        remote_folder: str,
-        remote_name: str,
-        mime_type: str = "",
-        overwrite: bool = False,
+        self, local_path: Path, remote_folder: str, remote_name: str, mime_type: str = "", overwrite: bool = False
     ) -> None:
-        """Queue a photo or PDF for fast upload to Google Drive (overwrite=False skips find_file!)."""
         if self.drive is None:
             return
         if not mime_type:
             mime_type = mimetypes.guess_type(remote_name)[0] or "application/octet-stream"
+        full_remote = self._rpath(remote_folder)
         with self._lock:
             entry = {
                 "local_path": str(local_path),
-                "remote_folder": remote_folder,
+                "remote_folder": full_remote,
                 "remote_name": remote_name,
                 "mime_type": mime_type,
                 "overwrite": bool(overwrite),
             }
             self._pending_files = [
                 x for x in self._pending_files
-                if not (x["remote_folder"] == remote_folder and x["remote_name"] == remote_name)
+                if not (x["remote_folder"] == full_remote and x["remote_name"] == remote_name)
             ]
             self._pending_files.append(entry)
             self._save_pending_files_manifest()
@@ -528,35 +744,35 @@ class InventoryStore:
             if self._stop_event.is_set():
                 break
             try:
-                did_work = self.sync_now(force_compact=False)
-                backoff = 1.0 if did_work or not self._last_error else backoff
+                did = self.sync_now(force_compact=False)
+                backoff = 1.0 if did or not self._last_error else backoff
             except Exception as exc:
                 self._last_error = str(exc)
                 time.sleep(min(backoff, 30.0))
                 backoff = min(backoff * 2, 30.0)
 
     def sync_now(self, force_compact: bool = False) -> bool:
-        """Upload pending events & media IN PARALLEL to structured Drive folders, compacting cleanly."""
         if self.drive is None:
             return False
         with self._lock:
             if self._syncing:
                 return False
             self._syncing = True
-            pending_events = sorted(EVENTS_CACHE_DIR.glob("*.json"))
+            pending_events = sorted(self.events_cache_dir.glob("*.json"))
             pending_files = list(self._pending_files)
             staging_deletes = list(self._pending_staging_deletes)
             self._pending_staging_deletes.clear()
 
         did_work = False
+        events_dir = self._rpath(DRIVE_EVENTS_DIR)
+        sys_dir = self._rpath(DRIVE_SYSTEM_DIR)
+        staging_dir = self._rpath(DRIVE_STAGING_DIR)
         try:
-            # Build parallel upload tasks: brand-new immutable events (overwrite=False) + photos/PDFs
             def _upload_event(ev_path: Path) -> None:
-                data = ev_path.read_bytes()
                 self.drive.upload_bytes(
                     name=ev_path.name,
-                    folder_rel_path=DRIVE_EVENTS_DIR,
-                    content=data,
+                    folder_rel_path=events_dir,
+                    content=ev_path.read_bytes(),
                     mime_type="application/json",
                     overwrite=False,
                 )
@@ -574,18 +790,16 @@ class InventoryStore:
                     )
 
             def _delete_staging(tok: str) -> None:
-                meta = self.drive.find_file(tok, DRIVE_STAGING_DIR)
+                meta = self.drive.find_file(tok, staging_dir)
                 if meta:
                     self.drive.delete_file(meta["id"])
 
             if pending_events or pending_files:
-                # Pre-warm target folders once so parallel threads never race creating the same folder!
-                needed_folders = {DRIVE_EVENTS_DIR} if pending_events else set()
-                for item in pending_files:
-                    needed_folders.add(item["remote_folder"])
-                for fpath in sorted(needed_folders):
+                needed = {events_dir} if pending_events else set()
+                for it in pending_files:
+                    needed.add(it["remote_folder"])
+                for fpath in sorted(needed):
                     self.drive.ensure_folder_path(fpath)
-
                 with ThreadPoolExecutor(max_workers=4) as pool:
                     ev_futs = [pool.submit(_upload_event, ep) for ep in pending_events]
                     file_futs = [pool.submit(_upload_media, it) for it in pending_files]
@@ -597,21 +811,19 @@ class InventoryStore:
                         fut.result()
                 did_work = True
                 if pending_files:
-                    uploaded_keys = {(it["remote_folder"], it["remote_name"]) for it in pending_files}
+                    done_keys = {(it["remote_folder"], it["remote_name"]) for it in pending_files}
                     with self._lock:
                         self._pending_files = [
                             x for x in self._pending_files
-                            if (x["remote_folder"], x["remote_name"]) not in uploaded_keys
+                            if (x["remote_folder"], x["remote_name"]) not in done_keys
                         ]
                         self._save_pending_files_manifest()
 
-            # Clean up promoted _system/staging/ files in parallel (best-effort)
             if staging_deletes:
                 with ThreadPoolExecutor(max_workers=4) as pool:
                     for tok in staging_deletes:
                         pool.submit(_delete_staging, tok)
 
-            # Periodically compact events into a SINGLE _system/state.json (PATCH by exact file_id!)
             with self._lock:
                 uncompacted = self._uncompacted_event_count()
                 need_compact = force_compact or uncompacted >= COMPACT_EVERY_N_EVENTS
@@ -619,9 +831,7 @@ class InventoryStore:
                     snap_seq = int(self._state.get("last_event_seq", 0))
                     snap_copy = copy.deepcopy(self._state)
                     snap_copy["snapshot_event_seq"] = snap_seq
-                    snap_copy["drive_meta"] = {
-                        "folder_cache": self.drive.export_folder_cache(),
-                    }
+                    snap_copy["drive_meta"] = {"folder_cache": self.drive.export_folder_cache()}
                     snap_bytes = json.dumps(snap_copy, ensure_ascii=False).encode("utf-8")
                     known_state_id = self._state_file_id
                 else:
@@ -632,7 +842,7 @@ class InventoryStore:
             if need_compact and snap_bytes:
                 res = self.drive.upload_bytes(
                     name=DRIVE_STATE_NAME,
-                    folder_rel_path=DRIVE_SYSTEM_DIR,
+                    folder_rel_path=sys_dir,
                     content=snap_bytes,
                     mime_type="application/json",
                     overwrite=True,
@@ -642,13 +852,12 @@ class InventoryStore:
                     if res.get("id"):
                         self._state_file_id = res["id"]
                     self._state["snapshot_event_seq"] = snap_seq
-                    _atomic_write_json(STATE_CACHE_FILE, self._state)
-                # Delete merged event files in parallel (never touch newer ones)
-                stale = []
-                for ef in self.drive.list_files(DRIVE_EVENTS_DIR):
-                    m = re.match(r"^(\d+)_", ef.get("name", ""))
-                    if m and int(m.group(1)) <= snap_seq:
-                        stale.append(ef["id"])
+                    _atomic_write_json(self.state_cache_file, self._state)
+                stale = [
+                    ef["id"]
+                    for ef in self.drive.list_files(events_dir)
+                    if (m := re.match(r"^(\d+)_", ef.get("name", ""))) and int(m.group(1)) <= snap_seq
+                ]
                 if stale:
                     with ThreadPoolExecutor(max_workers=4) as pool:
                         list(pool.map(self.drive.delete_file, stale))
@@ -668,12 +877,11 @@ class InventoryStore:
                 self._syncing = False
 
     def fetch_remote_file_to_cache(self, local_dest: Path, remote_folder: str, remote_name: str) -> Path | None:
-        """If temp cache was wiped (e.g., cloud restart), transparently pull photo/PDF from Drive."""
         if local_dest.exists():
             return local_dest
         if self.drive is None:
             return None
-        meta = self.drive.find_file(remote_name, remote_folder)
+        meta = self.drive.find_file(remote_name, self._rpath(remote_folder))
         if not meta:
             return None
         data = self.drive.download_bytes(meta["id"])
@@ -683,7 +891,7 @@ class InventoryStore:
 
     def get_sync_status(self) -> dict[str, Any]:
         with self._lock:
-            pending_ev = len(list(EVENTS_CACHE_DIR.glob("*.json"))) if self.drive is not None else 0
+            pending_ev = len(list(self.events_cache_dir.glob("*.json"))) if self.drive is not None else 0
             pending_f = len(self._pending_files)
             if self.drive is None:
                 status = "local_only"
@@ -696,6 +904,7 @@ class InventoryStore:
             else:
                 status = "synced"
             return {
+                "tenant_id": self.tenant_id,
                 "mode": self.mode,
                 "gdrive_connected": self.drive is not None,
                 "status": status,
@@ -711,11 +920,7 @@ class InventoryStore:
     # ---------- Read Helpers ----------
 
     def _lot_available(self, lot_id: int) -> float:
-        total = 0.0
-        for mv in self._state["stock_movements"]:
-            if int(mv["lot_id"]) == lot_id:
-                total += float(mv["qty_delta"])
-        return round_qty(total)
+        return round_qty(sum(float(mv["qty_delta"]) for mv in self._state["stock_movements"] if int(mv["lot_id"]) == lot_id))
 
     def _lot_balances_map(self) -> dict[int, float]:
         bal: dict[int, float] = {}
@@ -744,12 +949,12 @@ class InventoryStore:
                     [{"company_id": c["company_id"], "name": c["name"], "phone": c.get("phone", "")} for c in s["companies"].values()],
                     key=lambda x: x["name"].lower(),
                 ),
-                "parties": sorted(
-                    [{"party_id": p["party_id"], "name": p["name"], "phone": p.get("phone", "")} for p in s["parties"].values()],
+                "stockists": sorted(
+                    [{"stockist_id": st["stockist_id"], "name": st["name"], "phone": st.get("phone", "")} for st in s["stockists"].values()],
                     key=lambda x: x["name"].lower(),
                 ),
-                "doctors": sorted(
-                    [{"doctor_id": d["doctor_id"], "name": d["name"], "clinic_name": d.get("clinic_name", ""), "phone": d.get("phone", "")} for d in s["doctors"].values()],
+                "parties": sorted(
+                    [{"party_id": p["party_id"], "name": p["name"], "clinic_name": p.get("clinic_name", ""), "phone": p.get("phone", "")} for p in s["parties"].values()],
                     key=lambda x: x["name"].lower(),
                 ),
                 "products": sorted(
@@ -791,7 +996,7 @@ class InventoryStore:
                 if tk == table_key and ent.get("normalized_name") == norm:
                     return int(ent[ic])
         assert temp_counters is not None
-        temp_counters[id_col] += 1
+        temp_counters[id_col] = int(temp_counters.get(id_col, 0)) + 1
         new_id = temp_counters[id_col]
         rec: dict[str, Any] = {
             id_col: new_id,
@@ -838,9 +1043,7 @@ class InventoryStore:
                 staged_products[int(prod["product_id"])] = prod
             return int(prod["product_id"])
 
-        # Search existing + staged products by normalized name or alias
-        all_candidates = list(self._state["products"].values()) + list(staged_products.values())
-        for ex in all_candidates:
+        for ex in list(self._state["products"].values()) + list(staged_products.values()):
             aliases = [normalize_text(a) for a in (ex.get("aliases") or [])]
             if ex["normalized_name"] == norm or norm in aliases:
                 prod = copy.deepcopy(ex)
@@ -856,7 +1059,7 @@ class InventoryStore:
                     staged_products[int(prod["product_id"])] = prod
                 return int(prod["product_id"])
 
-        temp_counters["product_id"] += 1
+        temp_counters["product_id"] = int(temp_counters.get("product_id", 0)) + 1
         pid = temp_counters["product_id"]
         staged_products[pid] = {
             "product_id": pid,
@@ -879,7 +1082,7 @@ class InventoryStore:
         cn = (company_name or "").strip().lower()
         bd = (bill_date or "").strip()
         with self._lock:
-            out: list[dict[str, Any]] = []
+            out = []
             for sd in self._state["source_documents"].values():
                 if (sd.get("bill_no") or "").strip().lower() != clean_no:
                     continue
@@ -889,7 +1092,7 @@ class InventoryStore:
                     continue
                 if bd and (sd.get("bill_date") or "").strip() != bd:
                     continue
-                party = self._state["parties"].get(str(sd.get("party_id")), {})
+                stk = self._state["stockists"].get(str(sd.get("stockist_id")), {})
                 out.append(
                     {
                         "doc_id": sd["doc_id"],
@@ -898,7 +1101,7 @@ class InventoryStore:
                         "grand_total": sd.get("grand_total", 0),
                         "created_at": sd.get("created_at", ""),
                         "company_name": cname,
-                        "party_name": party.get("name") or sd.get("party_name_raw") or "",
+                        "stockist_name": stk.get("name") or sd.get("stockist_name_raw") or "",
                     }
                 )
             out.sort(key=lambda x: x["doc_id"], reverse=True)
@@ -907,9 +1110,9 @@ class InventoryStore:
     def commit_intake(self, payload: dict[str, Any], images_meta: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         with self._lock:
             now = utc_now_iso()
-            party_name = (payload.get("party_name") or "").strip()
-            if not party_name:
-                raise ValueError("Party name is required.")
+            stockist_name = (payload.get("stockist_name") or "").strip()
+            if not stockist_name:
+                raise ValueError("Stockist name is required.")
             company_name = (payload.get("company_name") or "").strip()
             items = payload.get("items") or []
             if not items:
@@ -919,7 +1122,7 @@ class InventoryStore:
             staged_entities: list[tuple[str, str, dict[str, Any]]] = []
             staged_products: dict[int, dict[str, Any]] = {}
 
-            party_id = self._find_or_prepare_entity("parties", "party_id", party_name, staged_entities=staged_entities, temp_counters=tc)
+            stockist_id = self._find_or_prepare_entity("stockists", "stockist_id", stockist_name, staged_entities=staged_entities, temp_counters=tc)
             company_id = (
                 self._find_or_prepare_entity("companies", "company_id", company_name, staged_entities=staged_entities, temp_counters=tc)
                 if company_name
@@ -942,9 +1145,9 @@ class InventoryStore:
             doc = {
                 "doc_id": doc_id,
                 "company_id": company_id,
-                "party_id": party_id,
+                "stockist_id": stockist_id,
                 "company_name_raw": company_name,
-                "party_name_raw": party_name,
+                "stockist_name_raw": stockist_name,
                 "bill_no": (payload.get("bill_no") or "").strip(),
                 "bill_date": (payload.get("bill_date") or date.today().isoformat()).strip(),
                 "document_type": (payload.get("document_type") or "mixed").strip(),
@@ -961,7 +1164,7 @@ class InventoryStore:
                 "created_at": now,
             }
 
-            images_out: list[dict[str, Any]] = []
+            images_out = []
             for img in images_meta or []:
                 tc["image_id"] += 1
                 images_out.append(
@@ -976,10 +1179,10 @@ class InventoryStore:
                     }
                 )
 
-            lines_out: list[dict[str, Any]] = []
+            lines_out = []
             lots_by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
-            movements_out: list[dict[str, Any]] = []
-            created_summary: list[dict[str, Any]] = []
+            movements_out = []
+            created_summary = []
             computed_total = 0.0
 
             for item in items:
@@ -1054,7 +1257,7 @@ class InventoryStore:
                     }
                 )
 
-                lot_key = (product_id, party_id, batch_no, expiry_norm, purchase_rate, mrp, doc_id)
+                lot_key = (product_id, stockist_id, batch_no, expiry_norm, purchase_rate, mrp, doc_id)
                 if lot_key in lots_by_key:
                     lot = lots_by_key[lot_key]
                     lot["initial_qty"] = round_qty(lot["initial_qty"] + qty)
@@ -1066,7 +1269,7 @@ class InventoryStore:
                     lots_by_key[lot_key] = {
                         "lot_id": lot_id,
                         "product_id": product_id,
-                        "party_id": party_id,
+                        "stockist_id": stockist_id,
                         "company_id": company_id,
                         "source_doc_id": doc_id,
                         "source_line_id": line_id,
@@ -1127,12 +1330,12 @@ class InventoryStore:
                     "movements": movements_out,
                     "counters": tc,
                 },
+                sync_immediately=not bool(images_meta),
             )
 
-        # Queue promoted photo uploads in parallel (overwrite=False skips find_file!)
         for img in images_meta or []:
             rel = img["stored_rel_path"].replace("\\", "/")
-            local_p = UPLOADS_DIR / rel
+            local_p = self.uploads_dir / rel
             remote_folder = f"{DRIVE_PHOTOS_DIR}/{rel.rsplit('/', 1)[0]}" if "/" in rel else DRIVE_PHOTOS_DIR
             remote_name = rel.rsplit("/", 1)[-1]
             self.queue_file_upload(local_p, remote_folder, remote_name, img.get("content_type", "image/jpeg"), overwrite=False)
@@ -1142,7 +1345,7 @@ class InventoryStore:
 
         return {
             "doc_id": doc_id,
-            "party_id": party_id,
+            "stockist_id": stockist_id,
             "company_id": company_id,
             "lots_created": len(created_summary),
             "items": created_summary,
@@ -1153,17 +1356,15 @@ class InventoryStore:
             s = self._state
             item_counts: dict[int, int] = {}
             for li in s["source_document_items"].values():
-                did = int(li["doc_id"])
-                item_counts[did] = item_counts.get(did, 0) + 1
+                item_counts[int(li["doc_id"])] = item_counts.get(int(li["doc_id"]), 0) + 1
             img_counts: dict[int, int] = {}
             for im in s["source_document_images"].values():
-                did = int(im["doc_id"])
-                img_counts[did] = img_counts.get(did, 0) + 1
+                img_counts[int(im["doc_id"])] = img_counts.get(int(im["doc_id"]), 0) + 1
             docs = []
             for sd in s["source_documents"].values():
                 did = int(sd["doc_id"])
                 comp = s["companies"].get(str(sd.get("company_id")), {})
-                party = s["parties"].get(str(sd.get("party_id")), {})
+                stk = s["stockists"].get(str(sd.get("stockist_id")), {})
                 docs.append(
                     {
                         "doc_id": did,
@@ -1176,7 +1377,7 @@ class InventoryStore:
                         "grand_total": sd.get("grand_total", 0),
                         "created_at": sd.get("created_at", ""),
                         "company_name": comp.get("name") or sd.get("company_name_raw") or "",
-                        "party_name": party.get("name") or sd.get("party_name_raw") or "",
+                        "stockist_name": stk.get("name") or sd.get("stockist_name_raw") or "",
                         "item_count": item_counts.get(did, 0),
                         "image_count": img_counts.get(did, 0),
                     }
@@ -1192,9 +1393,9 @@ class InventoryStore:
                 return None
             out = copy.deepcopy(sd)
             comp = s["companies"].get(str(sd.get("company_id")), {})
-            party = s["parties"].get(str(sd.get("party_id")), {})
+            stk = s["stockists"].get(str(sd.get("stockist_id")), {})
             out["company_name"] = comp.get("name") or sd.get("company_name_raw") or ""
-            out["party_name"] = party.get("name") or sd.get("party_name_raw") or ""
+            out["stockist_name"] = stk.get("name") or sd.get("stockist_name_raw") or ""
             out["items"] = sorted(
                 [copy.deepcopy(li) for li in s["source_document_items"].values() if int(li["doc_id"]) == doc_id],
                 key=lambda x: x["line_id"],
@@ -1206,15 +1407,14 @@ class InventoryStore:
             return out
 
     def list_grouped_inventory(
-        self, party_id: int | None = None, search: str = "", include_zero: bool = False
+        self, stockist_id: int | None = None, search: str = "", include_zero: bool = False
     ) -> list[dict[str, Any]]:
         with self._lock:
             s = self._state
             bal = self._lot_balances_map()
             img_counts: dict[int, int] = {}
             for im in s["source_document_images"].values():
-                did = int(im["doc_id"])
-                img_counts[did] = img_counts.get(did, 0) + 1
+                img_counts[int(im["doc_id"])] = img_counts.get(int(im["doc_id"]), 0) + 1
             q = search.strip().lower()
 
             grouped: dict[int, dict[str, Any]] = {}
@@ -1228,25 +1428,19 @@ class InventoryStore:
                 ),
             )
             for l in sorted_lots:
-                if party_id and int(l["party_id"]) != int(party_id):
+                if stockist_id and int(l["stockist_id"]) != int(stockist_id):
                     continue
                 avail = bal.get(int(l["lot_id"]), 0.0)
                 if not include_zero and avail <= 0:
                     continue
                 prod = s["products"].get(str(l["product_id"]), {})
-                party = s["parties"].get(str(l["party_id"]), {})
+                stk = s["stockists"].get(str(l["stockist_id"]), {})
                 sd = s["source_documents"].get(str(l["source_doc_id"]), {})
                 comp = s["companies"].get(str(l.get("company_id")), {})
                 cname = comp.get("name") or sd.get("company_name_raw") or ""
                 if q:
                     haystack = " ".join(
-                        [
-                            prod.get("canonical_name", ""),
-                            prod.get("manufacturer", ""),
-                            l.get("batch_no", ""),
-                            sd.get("bill_no", ""),
-                            cname,
-                        ]
+                        [prod.get("canonical_name", ""), prod.get("manufacturer", ""), l.get("batch_no", ""), sd.get("bill_no", ""), cname, stk.get("name", "")]
                     ).lower()
                     if q not in haystack:
                         continue
@@ -1273,8 +1467,8 @@ class InventoryStore:
                     {
                         "lot_id": int(l["lot_id"]),
                         "product_id": pid,
-                        "party_id": int(l["party_id"]),
-                        "party_name": party.get("name", ""),
+                        "stockist_id": int(l["stockist_id"]),
+                        "stockist_name": stk.get("name", ""),
                         "company_name": cname,
                         "source_doc_id": int(l["source_doc_id"]),
                         "source_bill_no": sd.get("bill_no", ""),
@@ -1310,7 +1504,7 @@ class InventoryStore:
             if not lot:
                 return None
             prod = s["products"].get(str(lot["product_id"]), {})
-            party = s["parties"].get(str(lot["party_id"]), {})
+            stk = s["stockists"].get(str(lot["stockist_id"]), {})
             sd = s["source_documents"].get(str(lot["source_doc_id"]), {})
             comp = s["companies"].get(str(lot.get("company_id")), {})
             images = sorted(
@@ -1322,15 +1516,15 @@ class InventoryStore:
                 if int(m["lot_id"]) == lot_id:
                     mc = copy.deepcopy(m)
                     sb = s["sale_bills"].get(str(m.get("sale_bill_id")), {}) if m.get("sale_bill_id") else {}
-                    doc_ent = s["doctors"].get(str(sb.get("doctor_id")), {}) if sb else {}
+                    pty = s["parties"].get(str(sb.get("party_id")), {}) if sb else {}
                     mc["sale_bill_number"] = sb.get("bill_number")
-                    mc["doctor_name"] = doc_ent.get("name")
+                    mc["party_name"] = pty.get("name")
                     movements.append(mc)
             sales = []
             for si in s["sale_bill_items"].values():
                 if int(si["lot_id"]) == lot_id:
                     sb = s["sale_bills"].get(str(si["bill_id"]), {})
-                    doc_ent = s["doctors"].get(str(sb.get("doctor_id")), {})
+                    pty = s["parties"].get(str(sb.get("party_id")), {})
                     sales.append(
                         {
                             "bill_id": sb.get("bill_id"),
@@ -1338,9 +1532,11 @@ class InventoryStore:
                             "bill_date": sb.get("bill_date"),
                             "payment_status": sb.get("payment_status"),
                             "is_void": sb.get("is_void", 0),
-                            "doctor_name": doc_ent.get("name", ""),
+                            "party_name": pty.get("name", ""),
                             "qty": si.get("qty", 0),
-                            "rate": si.get("rate", 0),
+                            "bonus_pct": si.get("bonus_pct", 0),
+                            "ptr": si.get("ptr", si.get("rate", 0)),
+                            "mrp_snapshot": si.get("mrp_snapshot", 0),
                             "line_total": si.get("line_total", 0),
                         }
                     )
@@ -1351,7 +1547,7 @@ class InventoryStore:
                     "product_id": int(lot["product_id"]),
                     "product_name": prod.get("canonical_name", ""),
                     "manufacturer": prod.get("manufacturer", ""),
-                    "party_name": party.get("name", ""),
+                    "stockist_name": stk.get("name", ""),
                     "batch_no": lot.get("batch_no", ""),
                     "expiry_raw": lot.get("expiry_raw", ""),
                     "expiry_norm": lot.get("expiry_norm", ""),
@@ -1371,7 +1567,7 @@ class InventoryStore:
                 "origin_document": {
                     "doc_id": int(lot["source_doc_id"]),
                     "company_name": comp.get("name") or sd.get("company_name_raw") or "",
-                    "party_name": party.get("name", ""),
+                    "stockist_name": stk.get("name", ""),
                     "bill_no": sd.get("bill_no", ""),
                     "bill_date": sd.get("bill_date", ""),
                     "document_type": sd.get("document_type", ""),
@@ -1416,133 +1612,160 @@ class InventoryStore:
             self._record_event("stock_adjusted", {"movement": mv})
             return {"lot_id": lot_id, "available_qty": new_avail, "qty_delta": delta}
 
-    def create_sale_bill(self, payload: dict[str, Any]) -> dict[str, Any]:
+    # ---------- Bills: Create / Modify / Installment Payments / Void ----------
+
+    def _validate_bill_items(
+        self, items: list[dict[str, Any]], stockist_id: int, available_map: dict[int, float], tc: dict[str, int]
+    ) -> tuple[list[dict[str, Any]], float, float, float, float, float]:
+        if not items:
+            raise ValueError("Add at least one item to the Estimated Bill.")
+        validated = []
+        subtotal = bonus_total = discount_total = tax_total = 0.0
+        for it in items:
+            lot_id = int(it["lot_id"])
+            qty = round_qty(it.get("qty"))
+            if qty <= 0:
+                raise ValueError("Sale quantity must be greater than zero.")
+            lot = self._state["stock_lots"].get(str(lot_id))
+            if not lot:
+                raise ValueError(f"Stock lot #{lot_id} not found.")
+            prod = self._state["products"].get(str(lot["product_id"]), {})
+            if int(lot["stockist_id"]) != stockist_id:
+                raise ValueError(f"Lot #{lot_id} ({prod.get('canonical_name', '')}) does not belong to selected stockist.")
+            avail = available_map.get(lot_id, 0.0)
+            if qty > avail:
+                raise ValueError(
+                    f"Insufficient stock for {prod.get('canonical_name', '')} (Batch {lot.get('batch_no') or '-'}): available {avail}, requested {qty}."
+                )
+            available_map[lot_id] = round_qty(avail - qty)
+
+            ptr_in = it.get("ptr") if it.get("ptr") is not None else it.get("rate")
+            ptr = round_money(ptr_in, default=float(lot.get("sale_rate") or lot.get("mrp") or lot.get("purchase_rate") or 0))
+            mrp_in = it.get("mrp") if it.get("mrp") is not None else it.get("mrp_snapshot")
+            mrp_snap = round_money(mrp_in, default=float(lot.get("mrp") or 0))
+            bonus_pct = max(min(round_money(it.get("bonus_pct")), 100.0), 0.0)
+            disc_pct = max(min(round_money(it.get("discount_pct")), 100.0), 0.0)
+            gst_pct = max(round_money(it.get("gst_pct")), 0.0)
+
+            calc = calc_bill_line_amounts(qty, ptr, bonus_pct, disc_pct, gst_pct)
+            subtotal += calc["gross"]
+            bonus_total += calc["bonus_amount"]
+            discount_total += calc["discount_amount"]
+            tax_total += calc["tax_amount"]
+
+            tc["sale_item_id"] += 1
+            validated.append(
+                {
+                    "sale_item_id": tc["sale_item_id"],
+                    "lot_id": lot_id,
+                    "product_id": int(lot["product_id"]),
+                    "product_name_snapshot": prod.get("canonical_name", ""),
+                    "batch_no_snapshot": lot.get("batch_no", ""),
+                    "expiry_snapshot": lot.get("expiry_norm") or lot.get("expiry_raw") or "",
+                    "mrp_snapshot": mrp_snap,
+                    "qty": qty,
+                    "bonus_pct": bonus_pct,
+                    "bonus_amount": calc["bonus_amount"],
+                    "ptr": ptr,
+                    "discount_pct": disc_pct,
+                    "gst_pct": gst_pct,
+                    "line_total": calc["line_total"],
+                }
+            )
+        net_total = round_money(subtotal - bonus_total - discount_total + tax_total)
+        return validated, round_money(subtotal), round_money(bonus_total), round_money(discount_total), round_money(tax_total), net_total
+
+    def create_sale_bill(self, payload: dict[str, Any], actor: str = "Owner") -> dict[str, Any]:
         with self._lock:
             now = utc_now_iso()
             tc = dict(self._state["counters"])
             staged_entities: list[tuple[str, str, dict[str, Any]]] = []
 
+            stockist_id = payload.get("stockist_id")
+            stockist_name = (payload.get("stockist_name") or "").strip()
+            if not stockist_id and stockist_name:
+                stockist_id = self._find_or_prepare_entity("stockists", "stockist_id", stockist_name, staged_entities=staged_entities, temp_counters=tc)
+            if not stockist_id:
+                raise ValueError("Stockist is required.")
+            stockist_id = int(stockist_id)
+
             party_id = payload.get("party_id")
             party_name = (payload.get("party_name") or "").strip()
             if not party_id and party_name:
-                party_id = self._find_or_prepare_entity("parties", "party_id", party_name, staged_entities=staged_entities, temp_counters=tc)
-            if not party_id:
-                raise ValueError("Party is required.")
-            party_id = int(party_id)
-
-            doctor_id = payload.get("doctor_id")
-            doctor_name = (payload.get("doctor_name") or "").strip()
-            if not doctor_id and doctor_name:
-                doctor_id = self._find_or_prepare_entity(
-                    "doctors",
-                    "doctor_id",
-                    doctor_name,
-                    phone=payload.get("doctor_phone") or "",
+                party_id = self._find_or_prepare_entity(
+                    "parties", "party_id", party_name,
+                    phone=payload.get("party_phone") or "",
                     extra_col="clinic_name",
-                    extra_val=payload.get("doctor_clinic") or "",
+                    extra_val=payload.get("party_clinic") or "",
                     staged_entities=staged_entities,
                     temp_counters=tc,
                 )
-            if not doctor_id:
-                raise ValueError("Doctor name is required.")
-            doctor_id = int(doctor_id)
-
-            items = payload.get("items") or []
-            if not items:
-                raise ValueError("Add at least one item to the Estimated Bill.")
+            if not party_id:
+                raise ValueError("Party name is required.")
+            party_id = int(party_id)
 
             bal = self._lot_balances_map()
-            validated_lines: list[dict[str, Any]] = []
-            subtotal = discount_total = tax_total = 0.0
+            validated_lines, subtotal, bonus_total, discount_total, tax_total, net_total = self._validate_bill_items(
+                payload.get("items") or [], stockist_id, bal, tc
+            )
 
-            for it in items:
-                lot_id = int(it["lot_id"])
-                qty = round_qty(it.get("qty"))
-                if qty <= 0:
-                    raise ValueError("Sale quantity must be greater than zero.")
-                lot = self._state["stock_lots"].get(str(lot_id))
-                if not lot:
-                    raise ValueError(f"Stock lot #{lot_id} not found.")
-                prod = self._state["products"].get(str(lot["product_id"]), {})
-                if int(lot["party_id"]) != party_id:
-                    raise ValueError(f"Lot #{lot_id} ({prod.get('canonical_name', '')}) does not belong to selected party.")
-                avail = bal.get(lot_id, 0.0)
-                if qty > avail:
-                    raise ValueError(
-                        f"Insufficient stock for {prod.get('canonical_name', '')} (Batch {lot.get('batch_no') or '-'}): available {avail}, requested {qty}."
-                    )
-                bal[lot_id] = round_qty(avail - qty)
-
-                rate = round_money(it.get("rate"), default=float(lot.get("sale_rate") or lot.get("mrp") or lot.get("purchase_rate") or 0))
-                disc = max(min(round_money(it.get("discount_pct")), 100.0), 0.0)
-                gst = max(round_money(it.get("gst_pct")), 0.0)
-                gross = qty * rate
-                d_amt = gross * (disc / 100.0)
-                taxable = gross - d_amt
-                t_amt = taxable * (gst / 100.0)
-                line_total = round_money(taxable + t_amt)
-                subtotal += gross; discount_total += d_amt; tax_total += t_amt
-
-                tc["sale_item_id"] += 1
-                validated_lines.append(
-                    {
-                        "sale_item_id": tc["sale_item_id"],
-                        "lot_id": lot_id,
-                        "product_id": int(lot["product_id"]),
-                        "product_name_snapshot": prod.get("canonical_name", ""),
-                        "batch_no_snapshot": lot.get("batch_no", ""),
-                        "expiry_snapshot": lot.get("expiry_norm") or lot.get("expiry_raw") or "",
-                        "mrp_snapshot": round_money(lot.get("mrp")),
-                        "qty": qty,
-                        "rate": rate,
-                        "discount_pct": disc,
-                        "gst_pct": gst,
-                        "line_total": line_total,
-                    }
-                )
-
-            net_total = round_money(subtotal - discount_total + tax_total)
-            amount_paid = max(round_money(payload.get("amount_paid")), 0.0)
-            if amount_paid >= net_total and net_total > 0:
-                status = "PAID"; amount_paid = net_total
-            elif amount_paid > 0:
-                status = "PARTIAL"
-            else:
-                status = "UNPAID"
-
+            bill_date_str = (payload.get("bill_date") or date.today().isoformat()).strip()
             tc["bill_id"] += 1
             bill_id = tc["bill_id"]
             tc["bill_number"] += 1
-            bill_date_str = (payload.get("bill_date") or date.today().isoformat()).strip()
             bill_number = f"EB-{date.today().year}-{tc['bill_number']:04d}"
-            doc_obj = self._state["doctors"].get(str(doctor_id)) or next(
-                (ent for tk, _, ent in staged_entities if tk == "doctors" and int(ent["doctor_id"]) == doctor_id),
-                {},
+
+            pty_obj = self._state["parties"].get(str(party_id)) or next(
+                (ent for tk, _, ent in staged_entities if tk == "parties" and int(ent["party_id"]) == party_id), {}
             )
             month_folder = bill_date_str[:7] if re.match(r"^\d{4}-\d{2}", bill_date_str) else date.today().strftime("%Y-%m")
-            pdf_rel_path = f"{month_folder}/{bill_number}_{slugify_name(doc_obj.get('name', 'Doctor'))}.pdf"
+            pdf_rel_path = f"{month_folder}/{bill_number}_{slugify_name(pty_obj.get('name', 'Party'))}.pdf"
 
-            bill = {
+            payments = []
+            initial_paid = max(round_money(payload.get("amount_paid")), 0.0)
+            if initial_paid > 0:
+                tc["payment_id"] = int(tc.get("payment_id", 0)) + 1
+                payments.append(
+                    {
+                        "payment_id": tc["payment_id"],
+                        "date": bill_date_str,
+                        "amount": initial_paid,
+                        "method": (payload.get("payment_method") or "Cash").strip(),
+                        "reference": (payload.get("payment_reference") or "").strip(),
+                        "note": "Initial payment on bill creation",
+                        "recorded_by": actor,
+                        "is_reversal": False,
+                        "reverses_payment_id": None,
+                        "created_at": now,
+                    }
+                )
+
+            bill: dict[str, Any] = {
                 "bill_id": bill_id,
                 "bill_number": bill_number,
                 "bill_title": "ESTIMATED BILL",
+                "stockist_id": stockist_id,
                 "party_id": party_id,
-                "doctor_id": doctor_id,
                 "bill_date": bill_date_str,
-                "subtotal": round_money(subtotal),
-                "discount_total": round_money(discount_total),
-                "tax_total": round_money(tax_total),
+                "subtotal": subtotal,
+                "bonus_total": bonus_total,
+                "discount_total": discount_total,
+                "tax_total": tax_total,
                 "net_total": net_total,
-                "amount_paid": round_money(amount_paid),
-                "payment_status": status,
-                "payment_notes": "",
+                "amount_paid": 0.0,
+                "payment_status": "UNPAID",
+                "payments": payments,
+                "revision_no": 1,
+                "modification_log": [],
                 "notes": (payload.get("notes") or "").strip(),
                 "is_void": 0,
                 "void_reason": "",
                 "pdf_rel_path": pdf_rel_path,
+                "created_by": actor,
                 "created_at": now,
                 "updated_at": now,
             }
+            _recompute_payment_totals(bill)
 
             movements_out = []
             for line in validated_lines:
@@ -1561,18 +1784,233 @@ class InventoryStore:
                     }
                 )
 
-            # Defer flush slightly so the caller can render & upload the PDF in the SAME parallel batch!
             self._record_event(
                 "sale_created",
+                {"new_entities": staged_entities, "bill": bill, "items": validated_lines, "movements": movements_out, "counters": tc},
+                sync_immediately=False,
+            )
+            return self.get_sale_bill(bill_id)
+
+    def modify_sale_bill(self, bill_id: int, payload: dict[str, Any], actor: str = "Owner") -> dict[str, Any]:
+        """Modify an existing non-voided Estimated Bill, reconciling stock deltas & recording full diff log."""
+        reason = (payload.get("reason") or "").strip()
+        if not reason:
+            raise ValueError("Modification reason is required.")
+        with self._lock:
+            old_bill = self._state["sale_bills"].get(str(bill_id))
+            if not old_bill:
+                raise ValueError("Estimated Bill not found.")
+            if old_bill.get("is_void"):
+                raise ValueError("Cannot modify a voided bill.")
+
+            now = utc_now_iso()
+            tc = dict(self._state["counters"])
+            staged_entities: list[tuple[str, str, dict[str, Any]]] = []
+            stockist_id = int(old_bill["stockist_id"])
+
+            old_items = sorted(
+                [copy.deepcopy(si) for si in self._state["sale_bill_items"].values() if int(si["bill_id"]) == bill_id],
+                key=lambda x: x["sale_item_id"],
+            )
+            # Virtual available stock after returning old_items quantities
+            bal = self._lot_balances_map()
+            for oi in old_items:
+                lid = int(oi["lot_id"])
+                bal[lid] = round_qty(bal.get(lid, 0.0) + float(oi["qty"]))
+
+            new_items, subtotal, bonus_total, discount_total, tax_total, net_total = self._validate_bill_items(
+                payload.get("items") or [], stockist_id, bal, tc
+            )
+            for ni in new_items:
+                ni["bill_id"] = bill_id
+
+            # Resolve Party (can be updated)
+            party_name = (payload.get("party_name") or "").strip()
+            old_party_obj = self._state["parties"].get(str(old_bill["party_id"]), {})
+            if party_name:
+                new_party_id = self._find_or_prepare_entity(
+                    "parties", "party_id", party_name,
+                    phone=payload.get("party_phone") or "",
+                    extra_col="clinic_name",
+                    extra_val=payload.get("party_clinic") or "",
+                    staged_entities=staged_entities,
+                    temp_counters=tc,
+                )
+            else:
+                new_party_id = int(old_bill["party_id"])
+            new_party_obj = self._state["parties"].get(str(new_party_id)) or next(
+                (ent for tk, _, ent in staged_entities if tk == "parties" and int(ent["party_id"]) == new_party_id), old_party_obj
+            )
+
+            new_date = (payload.get("bill_date") or old_bill["bill_date"]).strip()
+            new_notes = (payload.get("notes") if payload.get("notes") is not None else old_bill.get("notes", "")).strip()
+
+            # Build human-readable diff log
+            changes: list[str] = []
+            if old_party_obj.get("name") != new_party_obj.get("name"):
+                changes.append(f"Party: {old_party_obj.get('name', '-')} -> {new_party_obj.get('name', '-')}")
+            if old_bill.get("bill_date") != new_date:
+                changes.append(f"Date: {old_bill.get('bill_date')} -> {new_date}")
+            if (old_bill.get("notes") or "") != new_notes:
+                changes.append(f"Notes: '{old_bill.get('notes') or ''}' -> '{new_notes}'")
+            if round_money(old_bill.get("net_total")) != net_total:
+                changes.append(f"Net Total: Rs.{round_money(old_bill.get('net_total')):,.2f} -> Rs.{net_total:,.2f}")
+
+            old_by_lot: dict[int, list[dict[str, Any]]] = {}
+            for oi in old_items:
+                old_by_lot.setdefault(int(oi["lot_id"]), []).append(oi)
+            new_by_lot: dict[int, list[dict[str, Any]]] = {}
+            for ni in new_items:
+                new_by_lot.setdefault(int(ni["lot_id"]), []).append(ni)
+
+            # Item-level readable summary diff
+            fmt_line = lambda x: (
+                f"{x['product_name_snapshot']} (Lot#{x['lot_id']} B:{x.get('batch_no_snapshot') or '-'}) "
+                f"qty={x['qty']}, bonus={x.get('bonus_pct', 0)}%, MRP={x.get('mrp_snapshot', 0)}, "
+                f"PTR={x.get('ptr', x.get('rate', 0))}, disc={x.get('discount_pct', 0)}%, gst={x.get('gst_pct', 0)}% = {x['line_total']}"
+            )
+            old_sigs = [fmt_line(x) for x in old_items]
+            new_sigs = [fmt_line(x) for x in new_items]
+            for s in old_sigs:
+                if s not in new_sigs:
+                    changes.append(f"Removed/Before: {s}")
+            for s in new_sigs:
+                if s not in old_sigs:
+                    changes.append(f"Added/After: {s}")
+
+            # Compute exact stock movement deltas per lot
+            movements = []
+            all_lots = sorted(set(old_by_lot.keys()) | set(new_by_lot.keys()))
+            for lid in all_lots:
+                old_q = round_qty(sum(float(x["qty"]) for x in old_by_lot.get(lid, [])))
+                new_q = round_qty(sum(float(x["qty"]) for x in new_by_lot.get(lid, [])))
+                diff = round_qty(old_q - new_q)  # + means returned to stock, - means extra taken out
+                if diff != 0:
+                    tc["movement_id"] += 1
+                    movements.append(
+                        {
+                            "movement_id": tc["movement_id"],
+                            "lot_id": lid,
+                            "movement_type": "EDIT_RETURN" if diff > 0 else "EDIT_OUT",
+                            "qty_delta": diff,
+                            "source_doc_id": None,
+                            "sale_bill_id": bill_id,
+                            "reason": f"Modified {old_bill['bill_number']} (Rev #{int(old_bill.get('revision_no', 1)) + 1}): {reason}",
+                            "created_at": now,
+                        }
+                    )
+
+            new_rev = int(old_bill.get("revision_no", 1)) + 1
+            new_bill = copy.deepcopy(old_bill)
+            new_bill.update(
+                {
+                    "party_id": new_party_id,
+                    "bill_date": new_date,
+                    "subtotal": subtotal,
+                    "bonus_total": bonus_total,
+                    "discount_total": discount_total,
+                    "tax_total": tax_total,
+                    "net_total": net_total,
+                    "notes": new_notes,
+                    "revision_no": new_rev,
+                    "updated_at": now,
+                }
+            )
+            mod_log = list(new_bill.get("modification_log") or [])
+            mod_log.append(
+                {
+                    "revision_no": new_rev,
+                    "modified_at": now,
+                    "modified_by": actor,
+                    "reason": reason,
+                    "prev_net_total": round_money(old_bill.get("net_total")),
+                    "new_net_total": net_total,
+                    "changes": changes or ["Saved with no numeric changes"],
+                }
+            )
+            new_bill["modification_log"] = mod_log
+            _recompute_payment_totals(new_bill)
+
+            self._record_event(
+                "sale_modified",
                 {
                     "new_entities": staged_entities,
-                    "bill": bill,
-                    "items": validated_lines,
-                    "movements": movements_out,
+                    "bill": new_bill,
+                    "items": new_items,
+                    "movements": movements,
                     "counters": tc,
                 },
                 sync_immediately=False,
             )
+            return self.get_sale_bill(bill_id)
+
+    def record_bill_payment(
+        self,
+        bill_id: int,
+        amount: float,
+        pay_date: str = "",
+        method: str = "Cash",
+        reference: str = "",
+        note: str = "",
+        actor: str = "Owner",
+    ) -> dict[str, Any]:
+        amt = round_money(amount)
+        if amt <= 0:
+            raise ValueError("Installment amount must be greater than zero.")
+        with self._lock:
+            b = self._state["sale_bills"].get(str(bill_id))
+            if not b:
+                raise ValueError("Estimated Bill not found.")
+            if b.get("is_void"):
+                raise ValueError("Cannot record payment on a voided bill.")
+            now = utc_now_iso()
+            pid = int(self._state["counters"].get("payment_id", 0)) + 1
+            entry = {
+                "payment_id": pid,
+                "date": (pay_date or date.today().isoformat()).strip(),
+                "amount": amt,
+                "method": (method or "Cash").strip(),
+                "reference": (reference or "").strip(),
+                "note": (note or "").strip(),
+                "recorded_by": actor,
+                "is_reversal": False,
+                "reverses_payment_id": None,
+                "created_at": now,
+            }
+            self._record_event("payment_recorded", {"bill_id": bill_id, "payment": entry, "updated_at": now})
+            return self.get_sale_bill(bill_id)
+
+    def reverse_bill_payment(self, bill_id: int, payment_id: int, reason: str, actor: str = "Owner") -> dict[str, Any]:
+        clean_reason = (reason or "").strip()
+        if not clean_reason:
+            raise ValueError("A reason is required to reverse a payment entry.")
+        with self._lock:
+            b = self._state["sale_bills"].get(str(bill_id))
+            if not b:
+                raise ValueError("Estimated Bill not found.")
+            payments = b.get("payments") or []
+            target = next((p for p in payments if int(p["payment_id"]) == int(payment_id)), None)
+            if not target:
+                raise ValueError("Payment entry not found.")
+            if target.get("is_reversal") or float(target.get("amount") or 0) <= 0:
+                raise ValueError("Cannot reverse a reversal entry.")
+            if any(int(p.get("reverses_payment_id") or 0) == int(payment_id) for p in payments):
+                raise ValueError("That payment entry has already been reversed.")
+            now = utc_now_iso()
+            new_pid = int(self._state["counters"].get("payment_id", 0)) + 1
+            rev_entry = {
+                "payment_id": new_pid,
+                "date": date.today().isoformat(),
+                "amount": -round_money(target["amount"]),
+                "method": target.get("method", "Cash"),
+                "reference": f"REV#{payment_id}",
+                "note": f"Reversal of #{payment_id}: {clean_reason}",
+                "recorded_by": actor,
+                "is_reversal": True,
+                "reverses_payment_id": int(payment_id),
+                "created_at": now,
+            }
+            self._record_event("payment_recorded", {"bill_id": bill_id, "payment": rev_entry, "updated_at": now})
             return self.get_sale_bill(bill_id)
 
     def queue_bill_pdf_and_flush(self, bill: dict[str, Any], pdf_path: Path, overwrite: bool = False) -> None:
@@ -1582,15 +2020,6 @@ class InventoryStore:
         self.queue_file_upload(pdf_path, remote_folder, remote_name, "application/pdf", overwrite=overwrite)
         self.flush_if_write_through()
 
-    def set_sale_pdf(self, bill_id: int, pdf_path: Path) -> None:
-        with self._lock:
-            b = self._state["sale_bills"].get(str(bill_id))
-            rel = (b.get("pdf_rel_path") if b else "") or pdf_path.name
-        remote_folder = f"{DRIVE_BILLS_DIR}/{rel.rsplit('/', 1)[0]}" if "/" in rel else DRIVE_BILLS_DIR
-        remote_name = rel.rsplit("/", 1)[-1]
-        self.queue_file_upload(pdf_path, remote_folder, remote_name, "application/pdf", overwrite=True)
-        self.flush_if_write_through()
-
     def get_sale_bill(self, bill_id: int) -> dict[str, Any] | None:
         with self._lock:
             s = self._state
@@ -1598,22 +2027,40 @@ class InventoryStore:
             if not b:
                 return None
             out = copy.deepcopy(b)
-            party = s["parties"].get(str(b["party_id"]), {})
-            doc = s["doctors"].get(str(b["doctor_id"]), {})
-            out["party_name"] = party.get("name", "")
-            out["party_phone"] = party.get("phone", "")
-            out["party_address"] = party.get("address", "")
-            out["doctor_name"] = doc.get("name", "")
-            out["doctor_clinic"] = doc.get("clinic_name", "")
-            out["doctor_phone"] = doc.get("phone", "")
-            out["doctor_address"] = doc.get("address", "")
-            out["balance_due"] = round_money(max(float(out["net_total"]) - float(out["amount_paid"]), 0.0)) if not out.get("is_void") else 0.0
+            stk = s["stockists"].get(str(b.get("stockist_id")), {})
+            pty = s["parties"].get(str(b.get("party_id")), {})
+            out["stockist_name"] = stk.get("name", "")
+            out["stockist_phone"] = stk.get("phone", "")
+            out["stockist_address"] = stk.get("address", "")
+            out["party_name"] = pty.get("name", "")
+            out["party_clinic"] = pty.get("clinic_name", "")
+            out["party_phone"] = pty.get("phone", "")
+            out["party_address"] = pty.get("address", "")
+            out.setdefault("bonus_total", 0.0)
+            out.setdefault("revision_no", 1)
+            out.setdefault("payments", [])
+            out.setdefault("modification_log", [])
+            # Compute running balance on each payment ledger row
+            running_paid = 0.0
+            net = round_money(out["net_total"])
+            enriched_payments = []
+            for p in out["payments"]:
+                pc = copy.deepcopy(p)
+                running_paid = round_money(running_paid + float(pc.get("amount") or 0))
+                pc["running_paid"] = running_paid
+                pc["running_due"] = round_money(max(net - running_paid, 0.0))
+                enriched_payments.append(pc)
+            out["payments"] = enriched_payments
+            out["balance_due"] = round_money(max(net - float(out["amount_paid"]), 0.0)) if not out.get("is_void") else 0.0
 
             items = []
             for si in sorted(s["sale_bill_items"].values(), key=lambda x: x["sale_item_id"]):
                 if int(si["bill_id"]) != bill_id:
                     continue
                 sic = copy.deepcopy(si)
+                sic.setdefault("ptr", sic.get("rate", 0))
+                sic.setdefault("bonus_pct", 0.0)
+                sic.setdefault("bonus_amount", 0.0)
                 lot = s["stock_lots"].get(str(si["lot_id"]), {})
                 sd = s["source_documents"].get(str(lot.get("source_doc_id")), {})
                 comp = s["companies"].get(str(lot.get("company_id")), {})
@@ -1626,8 +2073,8 @@ class InventoryStore:
 
     def list_sale_bills(
         self,
+        stockist_id: int | None = None,
         party_id: int | None = None,
-        doctor_id: int | None = None,
         status: str = "",
         date_from: str = "",
         date_to: str = "",
@@ -1637,17 +2084,16 @@ class InventoryStore:
             s = self._state
             counts: dict[int, int] = {}
             for si in s["sale_bill_items"].values():
-                bid = int(si["bill_id"])
-                counts[bid] = counts.get(bid, 0) + 1
+                counts[int(si["bill_id"])] = counts.get(int(si["bill_id"]), 0) + 1
             st_filter = status.strip().upper()
             q = search.strip().lower()
 
             bills = []
             total_billed = total_paid = total_due = 0.0
             for b in sorted(s["sale_bills"].values(), key=lambda x: int(x["bill_id"]), reverse=True):
-                if party_id and int(b["party_id"]) != int(party_id):
+                if stockist_id and int(b.get("stockist_id") or 0) != int(stockist_id):
                     continue
-                if doctor_id and int(b["doctor_id"]) != int(doctor_id):
+                if party_id and int(b.get("party_id") or 0) != int(party_id):
                     continue
                 if st_filter and b.get("payment_status", "").upper() != st_filter:
                     continue
@@ -1655,18 +2101,20 @@ class InventoryStore:
                     continue
                 if date_to and b.get("bill_date", "") > date_to:
                     continue
-                party = s["parties"].get(str(b["party_id"]), {})
-                doc = s["doctors"].get(str(b["doctor_id"]), {})
+                stk = s["stockists"].get(str(b.get("stockist_id")), {})
+                pty = s["parties"].get(str(b.get("party_id")), {})
                 if q:
-                    hay = " ".join([b.get("bill_number", ""), party.get("name", ""), doc.get("name", ""), doc.get("clinic_name", "")]).lower()
+                    hay = " ".join([b.get("bill_number", ""), stk.get("name", ""), pty.get("name", ""), pty.get("clinic_name", "")]).lower()
                     if q not in hay:
                         continue
                 item = copy.deepcopy(b)
-                item["party_name"] = party.get("name", "")
-                item["doctor_name"] = doc.get("name", "")
-                item["doctor_clinic"] = doc.get("clinic_name", "")
-                item["doctor_phone"] = doc.get("phone", "")
+                item["stockist_name"] = stk.get("name", "")
+                item["party_name"] = pty.get("name", "")
+                item["party_clinic"] = pty.get("clinic_name", "")
+                item["party_phone"] = pty.get("phone", "")
                 item["item_count"] = counts.get(int(b["bill_id"]), 0)
+                item["payment_count"] = len(b.get("payments") or [])
+                item["revision_no"] = int(b.get("revision_no") or 1)
                 bal = round_money(max(float(item["net_total"]) - float(item["amount_paid"]), 0.0)) if not item.get("is_void") else 0.0
                 item["balance_due"] = bal
                 if not item.get("is_void"):
@@ -1685,29 +2133,7 @@ class InventoryStore:
                 },
             }
 
-    def update_bill_payment(self, bill_id: int, amount_paid: float, payment_notes: str = "") -> dict[str, Any]:
-        with self._lock:
-            b = self._state["sale_bills"].get(str(bill_id))
-            if not b:
-                raise ValueError("Bill not found.")
-            if b.get("is_void"):
-                raise ValueError("Cannot update payment on a voided bill.")
-            net = round_money(b["net_total"])
-            paid = max(min(round_money(amount_paid), net), 0.0)
-            status = "PAID" if (paid >= net and net > 0) else ("PARTIAL" if paid > 0 else "UNPAID")
-            self._record_event(
-                "payment_updated",
-                {
-                    "bill_id": bill_id,
-                    "amount_paid": paid,
-                    "payment_status": status,
-                    "payment_notes": payment_notes.strip(),
-                    "updated_at": utc_now_iso(),
-                },
-            )
-            return self.get_sale_bill(bill_id)
-
-    def void_sale_bill(self, bill_id: int, reason: str) -> dict[str, Any]:
+    def void_sale_bill(self, bill_id: int, reason: str, actor: str = "Owner") -> dict[str, Any]:
         with self._lock:
             b = self._state["sale_bills"].get(str(bill_id))
             if not b:
@@ -1728,7 +2154,7 @@ class InventoryStore:
                             "qty_delta": round_qty(si["qty"]),
                             "source_doc_id": None,
                             "sale_bill_id": bill_id,
-                            "reason": f"Voided {b['bill_number']}: {reason.strip()}",
+                            "reason": f"Voided {b['bill_number']} by {actor}: {reason.strip()}",
                             "created_at": now,
                         }
                     )
@@ -1736,11 +2162,12 @@ class InventoryStore:
                 "sale_voided",
                 {
                     "bill_id": bill_id,
-                    "void_reason": reason.strip(),
+                    "void_reason": f"{reason.strip()} (by {actor})",
                     "updated_at": now,
                     "movements": movements,
                     "max_movement_id": mv_id,
                 },
+                sync_immediately=False,
             )
             return self.get_sale_bill(bill_id)
 
@@ -1789,9 +2216,51 @@ class InventoryStore:
                 "error_message": error_message[:500],
                 "created_at": utc_now_iso(),
             }
-            # Buffer AI usage log in memory — rides along with next real write instead of adding a slow Drive round-trip!
             self._record_event("ai_usage_logged", {"entry": entry}, sync_immediately=False)
 
 
-# Singleton store used by FastAPI & AI extractor
-store = InventoryStore()
+class TenantManager:
+    """Caches one isolated InventoryStore per tenant workspace (zero cross-tenant interference)."""
+
+    def __init__(self, drive_client: GoogleDriveClient | None = None, write_through: bool | None = None) -> None:
+        self._lock = threading.RLock()
+        self._stores: dict[str, InventoryStore] = {}
+        self._write_through = write_through
+        if drive_client is not None:
+            self.drive: GoogleDriveClient | None = drive_client
+        elif STORAGE_MODE == "gdrive" and GDRIVE_CONFIGURED:
+            self.drive = GoogleDriveClient(
+                client_id=GDRIVE_CLIENT_ID,
+                client_secret=GDRIVE_CLIENT_SECRET,
+                refresh_token=GDRIVE_REFRESH_TOKEN,
+                root_folder_id=GDRIVE_ROOT_FOLDER_ID,
+                root_folder_name=GDRIVE_ROOT_FOLDER_NAME,
+            )
+        else:
+            self.drive = None
+
+    def get_store(self, tenant_id: str, check_remote: bool = False, business_name: str = "") -> InventoryStore:
+        tid = tenant_id or "default"
+        with self._lock:
+            st = self._stores.get(tid)
+            if st is None:
+                st = InventoryStore(
+                    tenant_id=tid,
+                    drive_client=self.drive,
+                    write_through=self._write_through,
+                    business_name=business_name,
+                )
+                self._stores[tid] = st
+        st.ensure_ready(check_remote=check_remote)
+        return st
+
+    def shutdown_all(self) -> None:
+        with self._lock:
+            stores = list(self._stores.values())
+        for st in stores:
+            st.shutdown()
+
+
+tenant_manager = TenantManager()
+# Backwards-compat default handle used by AI extractor fallback logging
+store = tenant_manager.get_store("default") if False else None  # initialized lazily via tenant_manager
