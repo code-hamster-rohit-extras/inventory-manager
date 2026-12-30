@@ -71,9 +71,11 @@ else:
 # Force synchronous write-through to Google Drive so zero bills/photos are ever dropped!
 SYNC_WRITE_THROUGH = _as_bool(os.getenv("SYNC_WRITE_THROUGH"), IS_VERCEL)
 
-# Compact event log into snapshot.json every N events
-COMPACT_EVERY_N_EVENTS = int(os.getenv("COMPACT_EVERY_N_EVENTS", "20"))
+# Compact event log into _system/state.json every N events
+COMPACT_EVERY_N_EVENTS = int(os.getenv("COMPACT_EVERY_N_EVENTS", "15"))
 SYNC_INTERVAL_SEC = float(os.getenv("SYNC_INTERVAL_SEC", "2.0"))
+# Single-user app: avoid hammering Drive list_files on every tab switch
+REMOTE_CHECK_INTERVAL_SEC = float(os.getenv("REMOTE_CHECK_INTERVAL_SEC", "60.0"))
 
 # Optional single-user passcode gate (strongly recommended when deployed publicly!)
 APP_PASSCODE = os.getenv("APP_PASSCODE", "").strip()

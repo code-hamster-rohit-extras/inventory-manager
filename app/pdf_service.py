@@ -38,9 +38,12 @@ def _qty(val: Any) -> str:
         return "0"
 
 
-def generate_estimated_bill_pdf(bill: dict[str, Any], settings: dict[str, str]) -> Path:
+def generate_estimated_bill_pdf(bill: dict[str, Any], settings: dict[str, str], out_path: Path | None = None) -> Path:
     """Create a crisp A4 PDF explicitly titled ESTIMATED BILL and return its Path."""
-    out_path = BILLS_DIR / f"{bill['bill_number']}.pdf"
+    if out_path is None:
+        rel = bill.get("pdf_rel_path") or f"{bill['bill_number']}.pdf"
+        out_path = BILLS_DIR / rel
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     doc = SimpleDocTemplate(
         str(out_path),
         pagesize=A4,

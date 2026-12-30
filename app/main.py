@@ -37,7 +37,7 @@ from .pdf_service import (
     generate_inventory_snapshot_pdf,
     generate_sale_register_csv,
 )
-from .store import store
+from .store import DRIVE_BILLS_DIR, DRIVE_PHOTOS_DIR, DRIVE_STAGING_DIR, slugify_name, store
 
 STATIC_DIR = BASE_DIR / "static"
 STAGING_DIR = UPLOADS_DIR / "_staging"
@@ -185,9 +185,9 @@ def _stage_file(content: bytes, orig_name: str, content_type: str) -> dict[str, 
     token = f"{uuid.uuid4().hex}_{_safe_filename(orig_name)}"
     dest = STAGING_DIR / token
     dest.write_bytes(content)
-    # On serverless (Vercel), mirror staged photo to Drive so another instance can commit it safely
+    # On serverless (Vercel), mirror staged photo to _system/staging/ (overwrite=False skips find_file!)
     if store.write_through and store.drive is not None:
-        store.drive.upload_bytes(token, "photos/_staging", content, content_type or "image/jpeg", overwrite=True)
+        store.drive.upload_bytes(token, DRIVE_STAGING_DIR, content, content_type or "image/jpeg", overwrite=False)
     return {
         "token": token,
         "original_filename": orig_name or "photo.jpg",
@@ -197,28 +197,36 @@ def _stage_file(content: bytes, orig_name: str, content_type: str) -> dict[str, 
     }
 
 
-def _promote_staged_images(tokens: list[str]) -> list[dict[str, Any]]:
-    folder_name = f"intake_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
-    target_dir = UPLOADS_DIR / folder_name
+def _promote_staged_images(tokens: list[str], company_name: str, bill_no: str, bill_date: str) -> list[dict[str, Any]]:
+    import re
+    from datetime import date as _date
+
+    month = bill_date[:7] if re.match(r"^\d{4}-\d{2}", bill_date or "") else _date.today().strftime("%Y-%m")
+    # Human-readable folder: intake_photos/2026-12/AlphaPharma_INV-123_a1b2/photo_1.jpg
+    folder_label = f"{slugify_name(company_name, 20)}_{slugify_name(bill_no or 'NoBill', 16)}_{uuid.uuid4().hex[:4]}"
+    rel_folder = f"{month}/{folder_label}"
+    target_dir = UPLOADS_DIR / rel_folder
     promoted: list[dict[str, Any]] = []
-    for tok in tokens:
+    for idx, tok in enumerate(tokens, start=1):
         safe_tok = Path(tok).name
         src = STAGING_DIR / safe_tok
         if not src.exists():
-            # Cross-instance recovery on Vercel: pull staged photo back from Google Drive
-            fetched = store.fetch_remote_file_to_cache(src, "photos/_staging", safe_tok)
+            fetched = store.fetch_remote_file_to_cache(src, DRIVE_STAGING_DIR, safe_tok)
             if not fetched:
                 continue
         target_dir.mkdir(parents=True, exist_ok=True)
-        dest = target_dir / safe_tok
+        ext = Path(safe_tok).suffix.lower() or ".jpg"
+        clean_name = f"photo_{idx}{ext}"
+        dest = target_dir / clean_name
         src.replace(dest)
         ctype = mimetypes.guess_type(dest.name)[0] or "image/jpeg"
         promoted.append(
             {
-                "original_filename": safe_tok.split("_", 1)[-1] if "_" in safe_tok else safe_tok,
-                "stored_rel_path": f"{folder_name}/{safe_tok}",
+                "original_filename": safe_tok.split("_", 1)[-1] if "_" in safe_tok else clean_name,
+                "stored_rel_path": f"{rel_folder}/{clean_name}",
                 "content_type": ctype,
                 "size_bytes": dest.stat().st_size,
+                "staging_token": safe_tok,
             }
         )
     return promoted
@@ -316,7 +324,7 @@ def serve_staged_image(token: str) -> FileResponse:
     safe_tok = Path(token).name
     path = STAGING_DIR / safe_tok
     if not path.exists():
-        fetched = store.fetch_remote_file_to_cache(path, "photos/_staging", safe_tok)
+        fetched = store.fetch_remote_file_to_cache(path, DRIVE_STAGING_DIR, safe_tok)
         if not fetched:
             raise HTTPException(status_code=404, detail="Staged image not found")
     return FileResponse(str(path))
@@ -324,13 +332,13 @@ def serve_staged_image(token: str) -> FileResponse:
 
 @app.get("/api/uploads/{rel_path:path}")
 def serve_uploaded_image(rel_path: str) -> FileResponse:
-    resolved = (UPLOADS_DIR / rel_path).resolve()
+    clean_rel = rel_path.replace("\\", "/")
+    resolved = (UPLOADS_DIR / clean_rel).resolve()
     if UPLOADS_DIR.resolve() not in resolved.parents:
         raise HTTPException(status_code=400, detail="Invalid path")
     if not resolved.exists():
-        parts = rel_path.replace("\\", "/").split("/", 1)
-        remote_folder = f"photos/{parts[0]}" if len(parts) == 2 else "photos"
-        remote_name = parts[1] if len(parts) == 2 else parts[0]
+        remote_folder = f"{DRIVE_PHOTOS_DIR}/{clean_rel.rsplit('/', 1)[0]}" if "/" in clean_rel else DRIVE_PHOTOS_DIR
+        remote_name = clean_rel.rsplit("/", 1)[-1]
         fetched = store.fetch_remote_file_to_cache(resolved, remote_folder, remote_name)
         if not fetched:
             raise HTTPException(status_code=404, detail="Image not found in cache or Google Drive")
@@ -343,20 +351,31 @@ def serve_uploaded_image(rel_path: str) -> FileResponse:
 async def intake_extract(files: list[UploadFile] = File(...)) -> dict[str, Any]:
     if not files:
         raise HTTPException(status_code=400, detail="Please upload at least one image.")
-    staged: list[dict[str, Any]] = []
+    raw_items: list[tuple[bytes, str, str]] = []
     raw_bytes_list: list[bytes] = []
     for f in files:
         data = await f.read()
         if not data:
             continue
-        staged.append(_stage_file(data, f.filename or "photo.jpg", f.content_type or "image/jpeg"))
+        raw_items.append((data, f.filename or "photo.jpg", f.content_type or "image/jpeg"))
         raw_bytes_list.append(data)
     if not raw_bytes_list:
         raise HTTPException(status_code=400, detail="Uploaded files were empty.")
-    try:
-        extracted = extract_bill_from_images(raw_bytes_list)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+
+    # Run Gemini OCR and Drive staging IN PARALLEL for much faster response!
+    from concurrent.futures import ThreadPoolExecutor
+
+    if store.write_through and store.drive is not None:
+        store.drive.ensure_folder_path(DRIVE_STAGING_DIR)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        ocr_fut = pool.submit(extract_bill_from_images, raw_bytes_list)
+        stage_futs = [pool.submit(_stage_file, d, n, ct) for d, n, ct in raw_items]
+        try:
+            extracted = ocr_fut.result()
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+        staged = [fut.result() for fut in stage_futs]
+
     duplicates = store.check_duplicate_source_doc(
         extracted.get("company_name", ""),
         extracted.get("bill_no", ""),
@@ -367,7 +386,9 @@ async def intake_extract(files: list[UploadFile] = File(...)) -> dict[str, Any]:
 
 @app.post("/api/intake/commit")
 def intake_commit(payload: IntakeCommitIn) -> dict[str, Any]:
-    promoted_images = _promote_staged_images(payload.staging_tokens)
+    promoted_images = _promote_staged_images(
+        payload.staging_tokens, payload.company_name, payload.bill_no, payload.bill_date
+    )
     try:
         res = store.commit_intake(payload.model_dump(), images_meta=promoted_images)
         res["sync"] = store.get_sync_status()
@@ -458,8 +479,8 @@ def api_create_sale(payload: SaleBillIn) -> dict[str, Any]:
         bill = store.create_sale_bill(payload.model_dump())
         settings = store.get_settings()
         pdf_path = generate_estimated_bill_pdf(bill, settings)
-        store.set_sale_pdf(bill["bill_id"], pdf_path)
-        bill["pdf_rel_path"] = pdf_path.name
+        # Upload event JSON + PDF together in ONE parallel Drive batch (no separate sale_pdf_updated event!)
+        store.queue_bill_pdf_and_flush(bill, pdf_path, overwrite=False)
         bill["sync"] = store.get_sync_status()
         return bill
     except ValueError as exc:
@@ -509,11 +530,15 @@ def api_sale_pdf(bill_id: int) -> FileResponse:
     bill = store.get_sale_bill(bill_id)
     if not bill:
         raise HTTPException(status_code=404, detail="Estimated Bill not found")
-    settings = store.get_settings()
-    pdf_path = BILLS_DIR / f"{bill['bill_number']}.pdf"
+    rel = (bill.get("pdf_rel_path") or f"{bill['bill_number']}.pdf").replace("\\", "/")
+    pdf_path = BILLS_DIR / rel
     if not pdf_path.exists():
-        pdf_path = generate_estimated_bill_pdf(bill, settings)
-        store.queue_file_upload(pdf_path, "bills", pdf_path.name, "application/pdf")
+        remote_folder = f"{DRIVE_BILLS_DIR}/{rel.rsplit('/', 1)[0]}" if "/" in rel else DRIVE_BILLS_DIR
+        remote_name = rel.rsplit("/", 1)[-1]
+        fetched = store.fetch_remote_file_to_cache(pdf_path, remote_folder, remote_name)
+        if not fetched:
+            settings = store.get_settings()
+            pdf_path = generate_estimated_bill_pdf(bill, settings, out_path=pdf_path)
     return FileResponse(
         str(pdf_path),
         media_type="application/pdf",

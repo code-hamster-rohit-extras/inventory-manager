@@ -2,11 +2,12 @@
 
 Mobile-first **FastAPI + HTML/CSS/JS** PWA with **zero SQLite** — reads & writes happen instantly against an in-memory + `temp_cache/` store, while a background sync worker pushes immutable event JSON logs, compacted snapshots, bill photos, and **`ESTIMATED BILL`** PDFs to your **15 GB Google Drive**.
 
-## Google Drive Layout (`InventoryManager/`)
-- `data/snapshot.json` — Compacted state for fast cold starts
-- `data/events/<seq>_<id>.json` — Immutable append-only event log (merged into `snapshot.json` every 20 events or on **Sync Now**)
-- `photos/<intake_id>/*.jpg` — Original bills, handwritten slips & product boxes
-- `bills/EB-YYYY-XXXX.pdf` — Generated **`ESTIMATED BILL`** PDFs
+## Google Drive Layout (`inventory-manager/`)
+- `bills/YYYY-MM/EB-YYYY-XXXX_Doctor.pdf` — Generated **`ESTIMATED BILL`** PDFs
+- `intake_photos/YYYY-MM/Company_BillNo_xxxx/photo_1.jpg` — Original bills, handwritten slips & product boxes
+- `_system/state.json` — Compacted state + cached Drive folder IDs for fast cold starts
+- `_system/events/` — Immutable append-only events (auto-compacted every 15 events or on **Sync Now**)
+- `_system/staging/` — Temporary cross-instance upload staging (auto-deleted on commit)
 
 ## 1. Local Quick Start (Windows)
 Double-click `run.bat` and open `http://127.0.0.1:8000` (without Drive credentials, it automatically runs in `local_temp` mode using `temp_cache/`).

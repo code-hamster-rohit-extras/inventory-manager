@@ -8,6 +8,7 @@ import re
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -24,13 +25,26 @@ from .config import (
     GDRIVE_ROOT_FOLDER_ID,
     GDRIVE_ROOT_FOLDER_NAME,
     PENDING_FILES_MANIFEST,
+    REMOTE_CHECK_INTERVAL_SEC,
     STATE_CACHE_FILE,
     STORAGE_MODE,
     SYNC_INTERVAL_SEC,
-    SYNC_WRITE_THROUGH,
     UPLOADS_DIR,
 )
 from .gdrive_client import GoogleDriveClient
+
+DRIVE_SYSTEM_DIR = "_system"
+DRIVE_EVENTS_DIR = "_system/events"
+DRIVE_STAGING_DIR = "_system/staging"
+DRIVE_STATE_NAME = "state.json"
+DRIVE_BILLS_DIR = "bills"
+DRIVE_PHOTOS_DIR = "intake_photos"
+
+
+def slugify_name(value: str | None, max_len: int = 28) -> str:
+    """Produce a clean human-readable folder/file label for Google Drive."""
+    s = re.sub(r"[^A-Za-z0-9]+", "-", (value or "").strip()).strip("-")
+    return (s[:max_len].strip("-") or "NA")
 
 
 def utc_now_iso() -> str:
@@ -180,12 +194,16 @@ class InventoryStore:
         start_worker: bool = True,
         write_through: bool | None = None,
     ) -> None:
+        from .config import SYNC_WRITE_THROUGH
+
         self._lock = threading.RLock()
         self._sync_event = threading.Event()
         self._stop_event = threading.Event()
         self._worker: threading.Thread | None = None
         self._state: dict[str, Any] = _empty_state()
-        self._pending_files: list[dict[str, str]] = []
+        self._pending_files: list[dict[str, Any]] = []
+        self._pending_staging_deletes: list[str] = []
+        self._state_file_id: str = ""
         self._syncing = False
         self._last_sync_at = ""
         self._last_pull_ts = 0.0
@@ -278,28 +296,39 @@ class InventoryStore:
     def _pull_from_drive(self) -> None:
         assert self.drive is not None
         self.drive.ensure_root_folder()
-        snap_file = self.drive.find_file("snapshot.json", "data")
-        if snap_file:
-            raw = self.drive.download_bytes(snap_file["id"])
+        state_file = self.drive.find_file(DRIVE_STATE_NAME, DRIVE_SYSTEM_DIR)
+        if state_file:
+            self._state_file_id = state_file["id"]
+            raw = self.drive.download_bytes(state_file["id"])
             loaded = json.loads(raw.decode("utf-8"))
+            drive_meta = loaded.pop("drive_meta", None) or {}
+            if drive_meta.get("folder_cache"):
+                self.drive.seed_folder_cache(drive_meta["folder_cache"])
             base = _empty_state()
             base.update(loaded)
             self._state = base
         else:
             self._state = _empty_state()
 
-        # Replay any immutable event files newer than snapshot_event_seq
-        event_files = self.drive.list_files("data/events")
-        event_files.sort(key=lambda f: f.get("name", ""))
-        for ef in event_files:
+        # Replay any immutable event files newer than state.json (parallel download if multiple!)
+        event_files = self.drive.list_files(DRIVE_EVENTS_DIR)
+        to_fetch: list[dict[str, Any]] = []
+        seen_seq = int(self._state.get("last_event_seq", 0))
+        for ef in sorted(event_files, key=lambda f: f.get("name", "")):
             name = ef.get("name", "")
             m = re.match(r"^(\d+)_", name)
             seq_hint = int(m.group(1)) if m else 0
-            if seq_hint and seq_hint <= int(self._state.get("last_event_seq", 0)):
+            if seq_hint and seq_hint <= seen_seq:
                 continue
-            ev_bytes = self.drive.download_bytes(ef["id"])
-            event = json.loads(ev_bytes.decode("utf-8"))
-            self._apply_event(event)
+            to_fetch.append(ef)
+        if to_fetch:
+            if len(to_fetch) == 1:
+                downloaded = [self.drive.download_bytes(to_fetch[0]["id"])]
+            else:
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    downloaded = list(pool.map(lambda f: self.drive.download_bytes(f["id"]), to_fetch))
+            for ev_bytes in downloaded:
+                self._apply_event(json.loads(ev_bytes.decode("utf-8")))
 
     def _replay_local_pending_events(self) -> None:
         pending = sorted(EVENTS_CACHE_DIR.glob("*.json"))
@@ -325,17 +354,20 @@ class InventoryStore:
             self.init()
             return
         if check_remote and self.write_through and self.drive is not None:
-            # On Vercel, another warm lambda might have written newer events; check cheaply every 10s
-            if time.time() - self._last_pull_ts > 10.0:
+            # Single-user app: check remote Drive at most once per REMOTE_CHECK_INTERVAL_SEC (60s default)
+            if time.time() - self._last_pull_ts > REMOTE_CHECK_INTERVAL_SEC:
                 with self._lock:
                     try:
-                        event_files = self.drive.list_files("data/events")
+                        event_files = self.drive.list_files(DRIVE_EVENTS_DIR)
+                        new_efs = []
+                        seen_seq = int(self._state.get("last_event_seq", 0))
                         for ef in event_files:
-                            name = ef.get("name", "")
-                            m = re.match(r"^(\d+)_", name)
+                            m = re.match(r"^(\d+)_", ef.get("name", ""))
                             seq_hint = int(m.group(1)) if m else 0
-                            if seq_hint and seq_hint <= int(self._state.get("last_event_seq", 0)):
+                            if seq_hint and seq_hint <= seen_seq:
                                 continue
+                            new_efs.append(ef)
+                        for ef in sorted(new_efs, key=lambda f: f.get("name", "")):
                             ev_bytes = self.drive.download_bytes(ef["id"])
                             self._apply_event(json.loads(ev_bytes.decode("utf-8")))
                         self._last_pull_ts = time.time()
@@ -347,7 +379,9 @@ class InventoryStore:
         if self.write_through and self.drive is not None:
             self.sync_now(force_compact=False)
 
-    def _record_event(self, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def _record_event(
+        self, event_type: str, payload: dict[str, Any], sync_immediately: bool = True
+    ) -> dict[str, Any]:
         """Persist immutable event to temp cache immediately, apply in memory, wake/flush Drive sync."""
         seq = int(self._state.get("last_event_seq", 0)) + 1
         event = {
@@ -363,7 +397,8 @@ class InventoryStore:
         self._apply_event(event)
         _atomic_write_json(STATE_CACHE_FILE, self._state)
         if self.write_through and self.drive is not None:
-            self.sync_now(force_compact=False)
+            if sync_immediately:
+                self.sync_now(force_compact=False)
         else:
             self._sync_event.set()
         return event
@@ -450,8 +485,15 @@ class InventoryStore:
 
     # ---------- Background Google Drive Sync ----------
 
-    def queue_file_upload(self, local_path: Path, remote_folder: str, remote_name: str, mime_type: str = "") -> None:
-        """Queue a photo or PDF for background upload to Google Drive."""
+    def queue_file_upload(
+        self,
+        local_path: Path,
+        remote_folder: str,
+        remote_name: str,
+        mime_type: str = "",
+        overwrite: bool = False,
+    ) -> None:
+        """Queue a photo or PDF for fast upload to Google Drive (overwrite=False skips find_file!)."""
         if self.drive is None:
             return
         if not mime_type:
@@ -462,8 +504,8 @@ class InventoryStore:
                 "remote_folder": remote_folder,
                 "remote_name": remote_name,
                 "mime_type": mime_type,
+                "overwrite": bool(overwrite),
             }
-            # Avoid duplicate entries for the exact same remote file (e.g. re-rendered voided PDF)
             self._pending_files = [
                 x for x in self._pending_files
                 if not (x["remote_folder"] == remote_folder and x["remote_name"] == remote_name)
@@ -471,6 +513,12 @@ class InventoryStore:
             self._pending_files.append(entry)
             self._save_pending_files_manifest()
         self._sync_event.set()
+
+    def queue_staging_delete(self, token: str) -> None:
+        if self.drive is None or not token:
+            return
+        with self._lock:
+            self._pending_staging_deletes.append(token)
 
     def _sync_loop(self) -> None:
         backoff = 1.0
@@ -488,52 +536,82 @@ class InventoryStore:
                 backoff = min(backoff * 2, 30.0)
 
     def sync_now(self, force_compact: bool = False) -> bool:
-        """Upload all pending event JSONs & media files to Google Drive, compacting periodically."""
+        """Upload pending events & media IN PARALLEL to structured Drive folders, compacting cleanly."""
         if self.drive is None:
             return False
         with self._lock:
             if self._syncing:
                 return False
             self._syncing = True
+            pending_events = sorted(EVENTS_CACHE_DIR.glob("*.json"))
+            pending_files = list(self._pending_files)
+            staging_deletes = list(self._pending_staging_deletes)
+            self._pending_staging_deletes.clear()
+
         did_work = False
         try:
-            # 1) Upload pending immutable event JSON files in strict sequence order
-            pending_events = sorted(EVENTS_CACHE_DIR.glob("*.json"))
-            for ev_path in pending_events:
+            # Build parallel upload tasks: brand-new immutable events (overwrite=False) + photos/PDFs
+            def _upload_event(ev_path: Path) -> None:
                 data = ev_path.read_bytes()
                 self.drive.upload_bytes(
                     name=ev_path.name,
-                    folder_rel_path="data/events",
+                    folder_rel_path=DRIVE_EVENTS_DIR,
                     content=data,
                     mime_type="application/json",
-                    overwrite=True,
+                    overwrite=False,
                 )
                 ev_path.unlink(missing_ok=True)
-                with self._lock:
-                    self._total_events_synced += 1
-                did_work = True
 
-            # 2) Upload pending photos & PDFs
-            while True:
-                with self._lock:
-                    if not self._pending_files:
-                        break
-                    item = self._pending_files[0]
-                local_p = Path(item["local_path"])
-                if local_p.exists():
+            def _upload_media(item: dict[str, Any]) -> None:
+                lp = Path(item["local_path"])
+                if lp.exists():
                     self.drive.upload_file(
-                        local_path=local_p,
+                        local_path=lp,
                         folder_rel_path=item["remote_folder"],
                         remote_name=item["remote_name"],
                         mime_type=item["mime_type"],
-                        overwrite=True,
+                        overwrite=bool(item.get("overwrite", False)),
                     )
-                    did_work = True
-                with self._lock:
-                    self._pending_files = self._pending_files[1:]
-                    self._save_pending_files_manifest()
 
-            # 3) Periodically compact events into snapshot.json for fast cold starts
+            def _delete_staging(tok: str) -> None:
+                meta = self.drive.find_file(tok, DRIVE_STAGING_DIR)
+                if meta:
+                    self.drive.delete_file(meta["id"])
+
+            if pending_events or pending_files:
+                # Pre-warm target folders once so parallel threads never race creating the same folder!
+                needed_folders = {DRIVE_EVENTS_DIR} if pending_events else set()
+                for item in pending_files:
+                    needed_folders.add(item["remote_folder"])
+                for fpath in sorted(needed_folders):
+                    self.drive.ensure_folder_path(fpath)
+
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    ev_futs = [pool.submit(_upload_event, ep) for ep in pending_events]
+                    file_futs = [pool.submit(_upload_media, it) for it in pending_files]
+                    for fut in ev_futs:
+                        fut.result()
+                        with self._lock:
+                            self._total_events_synced += 1
+                    for fut in file_futs:
+                        fut.result()
+                did_work = True
+                if pending_files:
+                    uploaded_keys = {(it["remote_folder"], it["remote_name"]) for it in pending_files}
+                    with self._lock:
+                        self._pending_files = [
+                            x for x in self._pending_files
+                            if (x["remote_folder"], x["remote_name"]) not in uploaded_keys
+                        ]
+                        self._save_pending_files_manifest()
+
+            # Clean up promoted _system/staging/ files in parallel (best-effort)
+            if staging_deletes:
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    for tok in staging_deletes:
+                        pool.submit(_delete_staging, tok)
+
+            # Periodically compact events into a SINGLE _system/state.json (PATCH by exact file_id!)
             with self._lock:
                 uncompacted = self._uncompacted_event_count()
                 need_compact = force_compact or uncompacted >= COMPACT_EVERY_N_EVENTS
@@ -541,31 +619,44 @@ class InventoryStore:
                     snap_seq = int(self._state.get("last_event_seq", 0))
                     snap_copy = copy.deepcopy(self._state)
                     snap_copy["snapshot_event_seq"] = snap_seq
+                    snap_copy["drive_meta"] = {
+                        "folder_cache": self.drive.export_folder_cache(),
+                    }
                     snap_bytes = json.dumps(snap_copy, ensure_ascii=False).encode("utf-8")
+                    known_state_id = self._state_file_id
                 else:
                     snap_bytes = b""
                     snap_seq = 0
+                    known_state_id = ""
 
             if need_compact and snap_bytes:
-                self.drive.upload_bytes(
-                    name="snapshot.json",
-                    folder_rel_path="data",
+                res = self.drive.upload_bytes(
+                    name=DRIVE_STATE_NAME,
+                    folder_rel_path=DRIVE_SYSTEM_DIR,
                     content=snap_bytes,
                     mime_type="application/json",
                     overwrite=True,
+                    file_id=known_state_id,
                 )
                 with self._lock:
+                    if res.get("id"):
+                        self._state_file_id = res["id"]
                     self._state["snapshot_event_seq"] = snap_seq
                     _atomic_write_json(STATE_CACHE_FILE, self._state)
-                # Safely delete merged event files from Drive (never touch newer ones)
-                for ef in self.drive.list_files("data/events"):
+                # Delete merged event files in parallel (never touch newer ones)
+                stale = []
+                for ef in self.drive.list_files(DRIVE_EVENTS_DIR):
                     m = re.match(r"^(\d+)_", ef.get("name", ""))
                     if m and int(m.group(1)) <= snap_seq:
-                        self.drive.delete_file(ef["id"])
+                        stale.append(ef["id"])
+                if stale:
+                    with ThreadPoolExecutor(max_workers=4) as pool:
+                        list(pool.map(self.drive.delete_file, stale))
                 did_work = True
 
             with self._lock:
                 self._last_sync_at = utc_now_iso()
+                self._last_pull_ts = time.time()
                 self._last_error = ""
             return did_work
         except Exception as exc:
@@ -1038,14 +1129,15 @@ class InventoryStore:
                 },
             )
 
-        # Queue promoted photo uploads (flushed synchronously on Vercel, background thread locally)
+        # Queue promoted photo uploads in parallel (overwrite=False skips find_file!)
         for img in images_meta or []:
-            rel = img["stored_rel_path"]
+            rel = img["stored_rel_path"].replace("\\", "/")
             local_p = UPLOADS_DIR / rel
-            parts = rel.split("/", 1)
-            remote_folder = f"photos/{parts[0]}" if len(parts) == 2 else "photos"
-            remote_name = parts[1] if len(parts) == 2 else parts[0]
-            self.queue_file_upload(local_p, remote_folder, remote_name, img.get("content_type", "image/jpeg"))
+            remote_folder = f"{DRIVE_PHOTOS_DIR}/{rel.rsplit('/', 1)[0]}" if "/" in rel else DRIVE_PHOTOS_DIR
+            remote_name = rel.rsplit("/", 1)[-1]
+            self.queue_file_upload(local_p, remote_folder, remote_name, img.get("content_type", "image/jpeg"), overwrite=False)
+            if img.get("staging_token"):
+                self.queue_staging_delete(img["staging_token"])
         self.flush_if_write_through()
 
         return {
@@ -1421,7 +1513,14 @@ class InventoryStore:
             tc["bill_id"] += 1
             bill_id = tc["bill_id"]
             tc["bill_number"] += 1
+            bill_date_str = (payload.get("bill_date") or date.today().isoformat()).strip()
             bill_number = f"EB-{date.today().year}-{tc['bill_number']:04d}"
+            doc_obj = self._state["doctors"].get(str(doctor_id)) or next(
+                (ent for tk, _, ent in staged_entities if tk == "doctors" and int(ent["doctor_id"]) == doctor_id),
+                {},
+            )
+            month_folder = bill_date_str[:7] if re.match(r"^\d{4}-\d{2}", bill_date_str) else date.today().strftime("%Y-%m")
+            pdf_rel_path = f"{month_folder}/{bill_number}_{slugify_name(doc_obj.get('name', 'Doctor'))}.pdf"
 
             bill = {
                 "bill_id": bill_id,
@@ -1429,7 +1528,7 @@ class InventoryStore:
                 "bill_title": "ESTIMATED BILL",
                 "party_id": party_id,
                 "doctor_id": doctor_id,
-                "bill_date": (payload.get("bill_date") or date.today().isoformat()).strip(),
+                "bill_date": bill_date_str,
                 "subtotal": round_money(subtotal),
                 "discount_total": round_money(discount_total),
                 "tax_total": round_money(tax_total),
@@ -1440,7 +1539,7 @@ class InventoryStore:
                 "notes": (payload.get("notes") or "").strip(),
                 "is_void": 0,
                 "void_reason": "",
-                "pdf_rel_path": "",
+                "pdf_rel_path": pdf_rel_path,
                 "created_at": now,
                 "updated_at": now,
             }
@@ -1462,6 +1561,7 @@ class InventoryStore:
                     }
                 )
 
+            # Defer flush slightly so the caller can render & upload the PDF in the SAME parallel batch!
             self._record_event(
                 "sale_created",
                 {
@@ -1471,16 +1571,24 @@ class InventoryStore:
                     "movements": movements_out,
                     "counters": tc,
                 },
+                sync_immediately=False,
             )
             return self.get_sale_bill(bill_id)
 
+    def queue_bill_pdf_and_flush(self, bill: dict[str, Any], pdf_path: Path, overwrite: bool = False) -> None:
+        rel = (bill.get("pdf_rel_path") or pdf_path.name).replace("\\", "/")
+        remote_folder = f"{DRIVE_BILLS_DIR}/{rel.rsplit('/', 1)[0]}" if "/" in rel else DRIVE_BILLS_DIR
+        remote_name = rel.rsplit("/", 1)[-1]
+        self.queue_file_upload(pdf_path, remote_folder, remote_name, "application/pdf", overwrite=overwrite)
+        self.flush_if_write_through()
+
     def set_sale_pdf(self, bill_id: int, pdf_path: Path) -> None:
-        self.queue_file_upload(pdf_path, "bills", pdf_path.name, "application/pdf")
         with self._lock:
-            self._record_event(
-                "sale_pdf_updated",
-                {"bill_id": bill_id, "pdf_rel_path": pdf_path.name, "updated_at": utc_now_iso()},
-            )
+            b = self._state["sale_bills"].get(str(bill_id))
+            rel = (b.get("pdf_rel_path") if b else "") or pdf_path.name
+        remote_folder = f"{DRIVE_BILLS_DIR}/{rel.rsplit('/', 1)[0]}" if "/" in rel else DRIVE_BILLS_DIR
+        remote_name = rel.rsplit("/", 1)[-1]
+        self.queue_file_upload(pdf_path, remote_folder, remote_name, "application/pdf", overwrite=True)
         self.flush_if_write_through()
 
     def get_sale_bill(self, bill_id: int) -> dict[str, Any] | None:
@@ -1681,7 +1789,8 @@ class InventoryStore:
                 "error_message": error_message[:500],
                 "created_at": utc_now_iso(),
             }
-            self._record_event("ai_usage_logged", {"entry": entry})
+            # Buffer AI usage log in memory — rides along with next real write instead of adding a slow Drive round-trip!
+            self._record_event("ai_usage_logged", {"entry": entry}, sync_immediately=False)
 
 
 # Singleton store used by FastAPI & AI extractor

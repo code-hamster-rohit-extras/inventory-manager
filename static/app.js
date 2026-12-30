@@ -1094,11 +1094,9 @@
   });
 
   async function bootData() {
-    await loadMeta();
-    await loadIntakeHistory();
-    await loadHomeKpis();
+    await Promise.all([loadMeta(), loadIntakeHistory(), loadHomeKpis()]);
     if (!window.__syncPoller) {
-      window.__syncPoller = setInterval(pollSyncStatus, 8000);
+      window.__syncPoller = setInterval(pollSyncStatus, 30000);
     }
   }
 
