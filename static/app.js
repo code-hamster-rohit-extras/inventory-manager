@@ -1110,7 +1110,7 @@
           <div class="stat-card"><small>Signed In As</small><strong style="font-size:15px">${esc(state.auth.user?.display_name || "Owner")}</strong><span class="stat-sub mono">${esc(state.auth.user?.username || "")}</span></div>
           ${team.invite_code ? `<div class="stat-card"><small>Staff Invite Code</small><strong class="mono" style="font-size:17px">${esc(team.invite_code)}</strong><div style="margin-top:4px;display:flex;gap:6px"><button class="btn btn-sm" id="btnCopyInvite">Copy</button><button class="btn btn-sm" id="btnRegenInvite">Regenerate</button></div></div>` : ""}
         </div>
-        ${memberRows ? `<div class="tbl-wrap"><table><thead><tr><th>Name</th><th>Username</th><th>Role</th></tr></thead><tbody>${memberRows}</tbody></table></div>` : `<div class="small muted">Create an account with username &amp; password anytime to manage staff access.</div>`}
+        ${memberRows ? `<div class="tbl-wrap"><table><thead><tr><th>Name</th><th>Username</th><th>Role</th></tr></thead><tbody>${memberRows}</tbody></table></div>` : `<div class="small muted">Each user signs in with their own Google account and Google Drive. Manage opt-in view-only access on the Shared Workspaces page.</div>`}
       `;
       $("btnCopyInvite")?.addEventListener("click", () => { navigator.clipboard?.writeText(team.invite_code); toast("Invite code copied!"); });
       $("btnRegenInvite")?.addEventListener("click", async () => {
@@ -1168,84 +1168,7 @@
   $("syncPill").addEventListener("click", triggerSyncNow);
   $("btnSyncNowSettings").addEventListener("click", triggerSyncNow);
 
-  // ---------- Multi-User Auth UI ----------
-  document.querySelectorAll(".auth-tab").forEach((t) =>
-    t.addEventListener("click", () => {
-      document.querySelectorAll(".auth-tab").forEach((x) => x.classList.toggle("active", x === t));
-      const mode = t.dataset.authMode;
-      $("authLoginPane").style.display = mode === "login" ? "block" : "none";
-      $("authRegisterPane").style.display = mode === "register" ? "block" : "none";
-      $("lockErr").textContent = "";
-    })
-  );
-
-  $("btnTogglePw")?.addEventListener("click", () => {
-    const inp = $("loginPassword");
-    inp.type = inp.type === "password" ? "text" : "password";
-  });
-
-  function shakeLock(msg) {
-    $("lockErr").textContent = msg;
-    const card = $("lockCard");
-    if (card) { card.classList.remove("shake"); void card.offsetWidth; card.classList.add("shake"); }
-  }
-
-  $("btnLoginSubmit").addEventListener("click", async () => {
-    $("lockErr").textContent = "";
-    try {
-      const resp = await fetch("/api/auth/login", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: $("loginUsername").value.trim(), password: $("loginPassword").value }),
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) return shakeLock(data.detail || "Sign in failed.");
-      state.auth.user = data.user;
-      $("lockOverlay").classList.remove("open");
-      $("loginPassword").value = "";
-      await bootData();
-    } catch (err) { shakeLock(err.message); }
-  });
-  $("loginPassword").addEventListener("keydown", (e) => { if (e.key === "Enter") $("btnLoginSubmit").click(); });
-
-  $("btnUnlock").addEventListener("click", async () => {
-    $("lockErr").textContent = "";
-    try {
-      const resp = await fetch("/api/auth/login", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ passcode: $("lockPasscode").value.trim() }),
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) return shakeLock(data.detail || "Wrong passcode.");
-      state.auth.user = data.user;
-      $("lockOverlay").classList.remove("open");
-      $("lockPasscode").value = "";
-      await bootData();
-    } catch (err) { shakeLock(err.message); }
-  });
-  $("lockPasscode").addEventListener("keydown", (e) => { if (e.key === "Enter") $("btnUnlock").click(); });
-
-  $("btnRegisterSubmit").addEventListener("click", async () => {
-    $("lockErr").textContent = "";
-    try {
-      const resp = await fetch("/api/auth/register", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          display_name: $("regName").value.trim(),
-          business_name: $("regBizName").value.trim(),
-          username: $("regUsername").value.trim(),
-          password: $("regPassword").value,
-          invite_code: $("regInvite").value.trim(),
-        }),
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) return shakeLock(data.detail || "Registration failed.");
-      state.auth.user = data.user;
-      $("lockOverlay").classList.remove("open");
-      toast("Workspace created! Welcome, " + (data.user?.display_name || ""));
-      await bootData();
-    } catch (err) { shakeLock(err.message); }
-  });
-
+  // ---------- One-Click Google Auth ----------
   async function bootData() {
     await Promise.all([loadMeta(), loadIntakeHistory(), loadHomeKpis()]);
     if (!window.__syncPoller) window.__syncPoller = setInterval(pollSyncStatus, 30000);
@@ -1255,14 +1178,8 @@
     try {
       const auth = await fetch("/api/auth/status").then((r) => r.json());
       state.auth = auth;
-      if (auth.google_oauth_enabled) {
-        $("btnGoogleLogin").style.display = "inline-flex";
-        $("googleOrDivider").style.display = "block";
-      }
-      if (auth.legacy_passcode_available) $("legacyPassWrap").style.display = "block";
-      if (auth.allow_signup === false) $("authTabRegister").style.display = "none";
       const oauthErr = new URLSearchParams(window.location.search).get("auth_error");
-      if (oauthErr) toast("Google sign-in error: " + oauthErr, true);
+      if (oauthErr) $("lockErr").textContent = "Google sign-in error: " + oauthErr;
       if (auth.auth_required && !auth.authenticated) {
         $("lockOverlay").classList.add("open");
         return;

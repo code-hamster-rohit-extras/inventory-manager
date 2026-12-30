@@ -29,8 +29,6 @@ from .auth import (
     verify_session_token,
 )
 from .config import (
-    ALLOW_SIGNUP,
-    APP_PASSCODE,
     BASE_DIR,
     ENABLE_OPENAI_FALLBACK,
     GDRIVE_ROOT_FOLDER_NAME,
@@ -155,8 +153,8 @@ def _current_store(request: Request, check_remote: bool = False) -> InventorySto
 
 
 def _auth_required() -> bool:
-    # Auth is active whenever user accounts exist OR APP_PASSCODE is configured (always on Vercel)
-    return bool(APP_PASSCODE) or IS_VERCEL or auth_registry.has_users()
+    # Always require one-click Google Sign-In when Google Web OAuth is configured (or on Vercel)
+    return bool(GDRIVE_WEB_CLIENT_ID and GDRIVE_WEB_CLIENT_SECRET) or IS_VERCEL
 
 
 def _set_session_cookie(response: Response, user: dict[str, Any], google_refresh_token: str = "") -> None:
@@ -175,7 +173,7 @@ async def auth_and_tenant_guard(request: Request, call_next):
     public = (
         path in (
             "/", "/shared", "/privacy", "/api/health",
-            "/api/auth/status", "/api/auth/login", "/api/auth/register", "/api/auth/logout",
+            "/api/auth/status", "/api/auth/logout",
             "/api/auth/google/start", "/api/auth/google/callback",
         )
         or path.startswith("/static/")
@@ -205,21 +203,6 @@ async def auth_and_tenant_guard(request: Request, call_next):
 
 
 # ---------- Pydantic Models ----------
-
-class RegisterIn(BaseModel):
-    username: str
-    password: str
-    display_name: str = ""
-    business_name: str = ""
-    invite_code: str = ""
-    claim_passcode: str = ""
-
-
-class LoginIn(BaseModel):
-    username: str = ""
-    password: str = ""
-    passcode: str = ""  # Legacy APP_PASSCODE shortcut for existing owner
-
 
 class IntakeItemIn(BaseModel):
     product_name: str
@@ -391,10 +374,7 @@ def auth_status(request: Request) -> dict[str, Any]:
     sess = _get_session(request)
     return {
         "auth_required": _auth_required(),
-        "allow_signup": ALLOW_SIGNUP,
         "google_oauth_enabled": bool(GDRIVE_WEB_CLIENT_ID and GDRIVE_WEB_CLIENT_SECRET),
-        "legacy_passcode_available": bool(APP_PASSCODE),
-        "has_users": auth_registry.has_users(),
         "authenticated": sess is not None or not _auth_required(),
         "user": (
             {
@@ -404,7 +384,7 @@ def auth_status(request: Request) -> dict[str, Any]:
                 "tenant_id": sess["tid"],
                 "owner_id": _user_owner_id(sess),
                 "role": sess["role"],
-                "drive_mode": sess.get("drive_mode", "master_drive"),
+                "drive_mode": sess.get("drive_mode", "user_drive"),
             }
             if sess
             else None
@@ -523,65 +503,6 @@ def auth_google_callback(request: Request, code: str = "", state: str = "", erro
     resp.delete_cookie(OAUTH_STATE_COOKIE)
     _set_session_cookie(resp, user, google_refresh_token=refresh_token)
     return resp
-
-
-@app.post("/api/auth/register")
-def auth_register(payload: RegisterIn, response: Response) -> dict[str, Any]:
-    if not ALLOW_SIGNUP and not payload.invite_code.strip() and not payload.claim_passcode.strip():
-        raise HTTPException(status_code=403, detail="Open signup is disabled. Provide a workspace invite code.")
-    try:
-        user = auth_registry.register_user(
-            username=payload.username,
-            password=payload.password,
-            display_name=payload.display_name,
-            business_name=payload.business_name,
-            invite_code=payload.invite_code,
-            claim_default_with_passcode=payload.claim_passcode,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-    # Initialize the tenant's business name on first workspace creation
-    if user["role"] == "OWNER" and payload.business_name.strip():
-        st = tenant_manager.get_store(user["tenant_id"], business_name=payload.business_name.strip())
-        if st.get_settings().get("business_name") != payload.business_name.strip():
-            st.update_settings({"business_name": payload.business_name.strip()})
-
-    _set_session_cookie(response, user)
-    return {
-        "ok": True,
-        "user": {
-            "username": user["username"],
-            "display_name": user["display_name"],
-            "tenant_id": user["tenant_id"],
-            "role": user["role"],
-        },
-    }
-
-
-@app.post("/api/auth/login")
-def auth_login(payload: LoginIn, response: Response) -> dict[str, Any]:
-    # Support legacy APP_PASSCODE sign-in for existing owner
-    if payload.passcode and not payload.username:
-        user = auth_registry.legacy_passcode_session(payload.passcode)
-        if not user:
-            raise HTTPException(status_code=401, detail="Wrong passcode.")
-        _set_session_cookie(response, user)
-        return {"ok": True, "user": {"username": user["username"], "display_name": user["display_name"], "tenant_id": user["tenant_id"], "role": user["role"]}}
-
-    user = auth_registry.authenticate(payload.username, payload.password)
-    if not user:
-        raise HTTPException(status_code=401, detail="Invalid username/email or password.")
-    _set_session_cookie(response, user)
-    return {
-        "ok": True,
-        "user": {
-            "username": user["username"],
-            "display_name": user["display_name"],
-            "tenant_id": user["tenant_id"],
-            "role": user["role"],
-        },
-    }
 
 
 @app.post("/api/auth/logout")
