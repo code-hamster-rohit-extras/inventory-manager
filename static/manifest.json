@@ -1,9 +1,65 @@
 {
+  "id": "/",
   "name": "Inventory Manager",
   "short_name": "Inventory",
-  "description": "Stock intake and estimated billing",
+  "description": "Pharma stock intake, batch/expiry tracking, and estimated GST billing backed by Google Drive.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "portrait-primary",
   "background_color": "#f3f6fa",
-  "theme_color": "#0d9488"
+  "theme_color": "#0d9488",
+  "categories": ["business", "medical", "productivity"],
+  "icons": [
+    {
+      "src": "/static/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/static/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Intake",
+      "short_name": "Intake",
+      "url": "/?tab=intake",
+      "icons": [{ "src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Stock",
+      "short_name": "Stock",
+      "url": "/?tab=stock",
+      "icons": [{ "src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "New Bill",
+      "short_name": "Bill",
+      "url": "/?tab=newbill",
+      "icons": [{ "src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Register",
+      "short_name": "Register",
+      "url": "/?tab=register",
+      "icons": [{ "src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
 }

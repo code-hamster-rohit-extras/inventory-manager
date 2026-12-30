@@ -180,7 +180,8 @@ async def auth_and_tenant_guard(request: Request, call_next):
     path = request.url.path
     public = (
         path in (
-            "/", "/shared", "/privacy", "/api/health",
+            "/", "/shared", "/privacy", "/sw.js", "/favicon.ico",
+            "/api/health",
             "/api/auth/status", "/api/auth/logout",
             "/api/auth/google/start", "/api/auth/google/callback",
         )
@@ -1351,6 +1352,33 @@ def privacy_page() -> HTMLResponse:
         <p>Each user's data is isolated in their own Google Drive. This app requests the <code>drive.file</code> scope only to read and write stock records, bill photos, and Estimated Bill PDFs it creates inside its own folder. No data is sold or shared with third parties.</p>
         <p>Invoice photos submitted for OCR extraction are sent to the configured AI provider (Google Gemini API) solely to extract structured line items for review.</p>
         </body></html>"""
+    )
+
+
+@app.get("/sw.js")
+def service_worker() -> FileResponse:
+    p = STATIC_DIR / "sw.js"
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="Missing static/sw.js")
+    return FileResponse(
+        str(p),
+        media_type="application/javascript",
+        headers={
+            "Service-Worker-Allowed": "/",
+            "Cache-Control": "no-cache",
+        },
+    )
+
+
+@app.get("/favicon.ico")
+def favicon() -> FileResponse:
+    p = STATIC_DIR / "icons" / "icon-192.png"
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="Missing icon")
+    return FileResponse(
+        str(p),
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
     )
 
 

@@ -293,6 +293,12 @@
     );
   }
 
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("/sw.js").catch(() => { /* ignore */ });
+    });
+  }
+
   (async function boot() {
     try {
       const auth = await api("/api/auth/status");

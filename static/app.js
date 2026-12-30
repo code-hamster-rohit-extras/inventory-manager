@@ -2188,9 +2188,39 @@
   $("syncPill").addEventListener("click", triggerSyncNow);
   $("btnSyncNowSettings").addEventListener("click", triggerSyncNow);
 
+  // PWA service worker & install prompt
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("/sw.js").catch(() => { /* ignore */ });
+    });
+  }
+  let deferredInstallPrompt = null;
+  const installBtn = $("btnInstallApp");
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    if (installBtn) installBtn.style.display = "inline-flex";
+  });
+  installBtn?.addEventListener("click", async () => {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    try { await deferredInstallPrompt.userChoice; } catch { /* ignore */ }
+    deferredInstallPrompt = null;
+    installBtn.style.display = "none";
+  });
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    if (installBtn) installBtn.style.display = "none";
+    toast("App installed");
+  });
+
   // Boot
   async function bootData() {
     await Promise.all([loadMeta(), loadIntakeHistory(), loadHomeKpis()]);
+    const reqTab = new URLSearchParams(window.location.search).get("tab");
+    if (reqTab && reqTab !== "intake" && ["stock", "newbill", "register", "settings", "analytics"].includes(reqTab)) {
+      switchTab(reqTab);
+    }
     if (!window.__syncPoller) window.__syncPoller = setInterval(pollSyncStatus, 30000);
   }
 
