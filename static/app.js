@@ -40,22 +40,75 @@
     el._t = setTimeout(() => el.classList.remove("show"), 3200);
   }
 
+  let loaderCount = 0;
+  let loaderTimer = null;
+  function labelForRequest(url, method) {
+    if (url.includes("/intake/extract")) return "Reading photos...";
+    if (url.includes("/intake/commit")) return "Saving stock...";
+    if (url.includes("/sync/now")) return "Syncing...";
+    if (url.includes("/payments")) return "Updating payment...";
+    if (url.includes("/void")) return "Voiding bill...";
+    if (url.includes("/sales") && method === "POST") return "Creating bill...";
+    if (url.includes("/sales") && method === "PUT") return "Saving bill...";
+    if (url.includes("/pdf")) return "Preparing PDF...";
+    if (url.includes("/lots/") && method === "PUT") return "Saving stock...";
+    if (url.includes("/settings")) return "Saving settings...";
+    if (url.includes("/snapshot")) return "Preparing snapshot...";
+    if (url.includes("/analytics")) return "Loading analytics...";
+    if (url.includes("/auth/logout")) return "Signing out...";
+    return method === "GET" ? "Loading..." : "Saving...";
+  }
+  function showLoader(text = "Loading...", blocking = false) {
+    loaderCount++;
+    $("topLoader")?.classList.add("active");
+    if ($("globalLoaderText")) $("globalLoaderText").textContent = text;
+    if (blocking) {
+      clearTimeout(loaderTimer);
+      $("globalLoader")?.classList.add("open", "blocking");
+    } else if (!$("globalLoader")?.classList.contains("open")) {
+      clearTimeout(loaderTimer);
+      loaderTimer = setTimeout(() => {
+        if (loaderCount > 0) $("globalLoader")?.classList.add("open");
+      }, 90);
+    }
+  }
+  function hideLoader() {
+    loaderCount = Math.max(loaderCount - 1, 0);
+    if (loaderCount === 0) {
+      clearTimeout(loaderTimer);
+      $("topLoader")?.classList.remove("active");
+      $("globalLoader")?.classList.remove("open", "blocking");
+    }
+  }
+  function flashLoader(text = "Preparing download...") {
+    showLoader(text, false);
+    setTimeout(hideLoader, 1100);
+  }
+
   async function api(url, opts = {}) {
-    const resp = await fetch(url, opts);
-    if (resp.status === 401 && !url.startsWith("/api/auth/")) {
-      $("lockOverlay").classList.add("open");
-      throw new Error("Sign in required.");
-    }
-    if (!resp.ok) {
-      let detail = `HTTP ${resp.status}`;
-      try {
-        detail = (await resp.json()).detail || detail;
-      } catch {
-        detail = await resp.text().catch(() => detail);
+    const { silent = false, loadingText = "", ...fetchOpts } = opts;
+    const method = (fetchOpts.method || "GET").toUpperCase();
+    const isMut = method !== "GET" && method !== "HEAD";
+    if (!silent) showLoader(loadingText || labelForRequest(url, method), isMut);
+    try {
+      const resp = await fetch(url, fetchOpts);
+      if (resp.status === 401 && !url.startsWith("/api/auth/")) {
+        $("lockOverlay").classList.add("open");
+        throw new Error("Sign in required.");
       }
-      throw new Error(detail);
+      if (!resp.ok) {
+        let detail = `HTTP ${resp.status}`;
+        try {
+          detail = (await resp.json()).detail || detail;
+        } catch {
+          detail = await resp.text().catch(() => detail);
+        }
+        throw new Error(detail);
+      }
+      return await resp.json();
+    } finally {
+      if (!silent) hideLoader();
     }
-    return resp.json();
   }
 
   function openModal(title, html) {
@@ -716,20 +769,28 @@
     const s = $("stockStockistFilter").value;
     return `/api/snapshot?fmt=${fmt}${s ? `&stockist_id=${s}` : ""}`;
   }
-  $("btnSnapHtml").addEventListener("click", () => (window.location = snapshotUrl("html")));
-  $("btnSnapPdf").addEventListener("click", () => (window.location = snapshotUrl("pdf")));
-  $("btnSnapCsv").addEventListener("click", () => (window.location = snapshotUrl("csv")));
+  $("btnSnapHtml").addEventListener("click", () => { flashLoader("Preparing HTML..."); window.location = snapshotUrl("html"); });
+  $("btnSnapPdf").addEventListener("click", () => { flashLoader("Preparing PDF..."); window.location = snapshotUrl("pdf"); });
+  $("btnSnapCsv").addEventListener("click", () => { flashLoader("Preparing CSV..."); window.location = snapshotUrl("csv"); });
   $("btnSnapShare").addEventListener("click", async () => {
+    showLoader("Preparing snapshot...", true);
+    let loaderReleased = false;
+    const releaseOnce = () => { if (!loaderReleased) { loaderReleased = true; hideLoader(); } };
     try {
       const blob = await (await fetch(snapshotUrl("html"))).blob();
       const file = new File([blob], `inventory_snapshot_${todayISO()}.html`, { type: "text/html" });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        releaseOnce();
         await navigator.share({ title: "Stock Snapshot", files: [file] });
       } else {
         window.location = snapshotUrl("html");
         toast("Snapshot downloaded");
       }
-    } catch (err) { if (err.name !== "AbortError") toast(err.message, true); }
+    } catch (err) {
+      if (err.name !== "AbortError") toast(err.message, true);
+    } finally {
+      releaseOnce();
+    }
   });
 
   // ---------- New Bill & Edit Bill ----------
@@ -908,14 +969,22 @@
   async function shareBillWhatsApp(bill) {
     const pdfUrl = `/api/sales/${bill.bill_id}/pdf`;
     const msg = `ESTIMATED BILL\nBill No: ${bill.bill_number}\nDate: ${bill.bill_date}\nStockist: ${bill.stockist_name}\nParty: ${bill.party_name}\nTotal: ${money(bill.net_total)}\nPaid: ${money(bill.amount_paid)}\nDue: ${money(bill.balance_due)}\nStatus: ${bill.payment_status}`;
+    showLoader("Preparing PDF...", true);
+    let loaderReleased = false;
+    const releaseOnce = () => { if (!loaderReleased) { loaderReleased = true; hideLoader(); } };
     try {
       const blob = await (await fetch(pdfUrl)).blob();
       const file = new File([blob], `${bill.bill_number}_ESTIMATED_BILL.pdf`, { type: "application/pdf" });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        releaseOnce();
         await navigator.share({ title: bill.bill_number, text: msg, files: [file] });
         return;
       }
-    } catch (err) { if (err.name === "AbortError") return; }
+    } catch (err) {
+      if (err.name === "AbortError") return;
+    } finally {
+      releaseOnce();
+    }
     const a = document.createElement("a");
     a.href = pdfUrl;
     a.download = `${bill.bill_number}_ESTIMATED_BILL.pdf`;
@@ -1209,7 +1278,7 @@
     );
   }
   $("btnRegRefresh").addEventListener("click", loadRegister);
-  $("btnRegCsv").addEventListener("click", () => (window.location = `/api/sales/export/csv?${regQuery()}`));
+  $("btnRegCsv").addEventListener("click", () => { flashLoader("Preparing CSV..."); window.location = `/api/sales/export/csv?${regQuery()}`; });
 
   // ---------- Analytics ----------
   function fmtShort(v) {
@@ -1375,9 +1444,16 @@
   });
 
   $("btnSignOut").addEventListener("click", async () => {
-    await fetch("/api/auth/logout", { method: "POST" });
-    window.location.reload();
+    showLoader("Signing out...", true);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+      window.location.reload();
+    } catch (err) {
+      hideLoader();
+      toast(err.message, true);
+    }
   });
+  $("btnGoogleLogin")?.addEventListener("click", () => showLoader("Opening Google Sign-In...", true));
 
   async function loadSettingsAndHealth() {
     const h = await api("/api/health");
@@ -1427,7 +1503,7 @@
   }
 
   async function pollSyncStatus() {
-    try { renderSyncPill(await api("/api/sync/status")); } catch { /* ignore */ }
+    try { renderSyncPill(await api("/api/sync/status", { silent: true })); } catch { /* ignore */ }
   }
 
   async function triggerSyncNow() {
@@ -1451,6 +1527,7 @@
   }
 
   (async function boot() {
+    showLoader("Loading...", false);
     try {
       const auth = await fetch("/api/auth/status").then((r) => r.json());
       state.auth = auth;
@@ -1463,6 +1540,8 @@
       await bootData();
     } catch (err) {
       toast("Startup error: " + err.message, true);
+    } finally {
+      hideLoader();
     }
   })();
 })();

@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <title>Shared View — Inventory Manager</title>
-  <link rel="stylesheet" href="/static/styles.css?v=8">
+  <link rel="stylesheet" href="/static/styles.css?v=13">
 </head>
 <body>
   <header class="app-header">
@@ -125,7 +125,14 @@
     </div>
   </div>
 
+  <div class="top-loader" id="topLoader"></div>
+  <div class="global-loader" id="globalLoader" role="status" aria-live="polite">
+    <div class="loader-box">
+      <span class="loader-ring" aria-hidden="true"></span>
+      <span id="globalLoaderText">Loading...</span>
+    </div>
+  </div>
   <div class="toast" id="toast"></div>
-  <script src="/static/shared.js?v=7"></script>
+  <script src="/static/shared.js?v=13"></script>
 </body>
 </html>

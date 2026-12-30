@@ -21,14 +21,46 @@
     el._t = setTimeout(() => el.classList.remove("show"), 3200);
   }
 
-  async function api(url, opts = {}) {
-    const resp = await fetch(url, opts);
-    if (!resp.ok) {
-      let detail = `HTTP ${resp.status}`;
-      try { detail = (await resp.json()).detail || detail; } catch { /* ignore */ }
-      throw new Error(detail);
+  let loaderCount = 0;
+  let loaderTimer = null;
+  function showLoader(text = "Loading...", blocking = false) {
+    loaderCount++;
+    $("topLoader")?.classList.add("active");
+    if ($("globalLoaderText")) $("globalLoaderText").textContent = text;
+    if (blocking) {
+      clearTimeout(loaderTimer);
+      $("globalLoader")?.classList.add("open", "blocking");
+    } else if (!$("globalLoader")?.classList.contains("open")) {
+      clearTimeout(loaderTimer);
+      loaderTimer = setTimeout(() => {
+        if (loaderCount > 0) $("globalLoader")?.classList.add("open");
+      }, 90);
     }
-    return resp.json();
+  }
+  function hideLoader() {
+    loaderCount = Math.max(loaderCount - 1, 0);
+    if (loaderCount === 0) {
+      clearTimeout(loaderTimer);
+      $("topLoader")?.classList.remove("active");
+      $("globalLoader")?.classList.remove("open", "blocking");
+    }
+  }
+
+  async function api(url, opts = {}) {
+    const method = (opts.method || "GET").toUpperCase();
+    const isMut = method !== "GET" && method !== "HEAD";
+    showLoader(isMut ? "Saving..." : "Loading...", isMut);
+    try {
+      const resp = await fetch(url, opts);
+      if (!resp.ok) {
+        let detail = `HTTP ${resp.status}`;
+        try { detail = (await resp.json()).detail || detail; } catch { /* ignore */ }
+        throw new Error(detail);
+      }
+      return await resp.json();
+    } finally {
+      hideLoader();
+    }
   }
 
   function openModal(title, html) {
@@ -132,6 +164,7 @@
   $("btnViewerClose").addEventListener("click", () => { $("viewerPanel").style.display = "none"; state.activeOwnerId = ""; });
   $("btnViewerSnapHtml").addEventListener("click", () => { if (state.activeOwnerId) window.open(`/api/shared/${state.activeOwnerId}/snapshot?fmt=html`, "_blank"); });
   $("btnViewerSnapPdf").addEventListener("click", () => { if (state.activeOwnerId) window.open(`/api/shared/${state.activeOwnerId}/snapshot?fmt=pdf`, "_blank"); });
+  $("btnGoogleSignInShared")?.addEventListener("click", () => showLoader("Opening Google Sign-In...", true));
 
   async function openViewer(ownerId, name, email) {
     state.activeOwnerId = ownerId;
