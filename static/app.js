@@ -575,7 +575,7 @@
               </div>
               <div class="record-card-actions">
                 <button class="btn btn-sm btn-soft" data-trace="${l.lot_id}">Trace</button>
-                <button class="btn btn-sm" data-adjust="${l.lot_id}" data-name="${esc(g.canonical_name)}" data-avail="${l.available_qty}">Adjust Qty</button>
+                <button class="btn btn-sm" data-editlot="${l.lot_id}">Edit</button>
               </div>
             </div>`).join("")}
         </div>
@@ -586,8 +586,14 @@
       head.addEventListener("click", () => head.parentElement.classList.toggle("collapsed"))
     );
     list.querySelectorAll("[data-trace]").forEach((b) => b.addEventListener("click", () => openTraceModal(b.dataset.trace)));
-    list.querySelectorAll("[data-adjust]").forEach((b) =>
-      b.addEventListener("click", () => openAdjustModal(b.dataset.adjust, b.dataset.name, b.dataset.avail))
+    list.querySelectorAll("[data-editlot]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const lid = Number(b.dataset.editlot);
+        for (const g of state.inventoryGroups) {
+          const lot = g.lots.find((x) => Number(x.lot_id) === lid);
+          if (lot) { openEditLotModal(lot, g.canonical_name); break; }
+        }
+      })
     );
   }
 
@@ -639,30 +645,65 @@
           <td data-label="Reason">${esc(m.reason)}</td>
         </tr>`).join("")}</tbody>
       </table>
+      ${(lot.modification_log || []).length ? `<div class="sec-block"><h3><span>Edit Log</span></h3>${lot.modification_log.slice().reverse().map((m) => `<div class="mod-log-item"><div><strong>${esc((m.edited_at || "").slice(0, 16).replace("T", " "))}</strong> &bull; ${esc(m.edited_by || "Owner")}</div>${m.reason ? `<div class="muted">${esc(m.reason)}</div>` : ""}<ul>${(m.changes || []).map((c) => `<li>${esc(c)}</li>`).join("")}</ul></div>`).join("")}</div>` : ""}
     `);
   }
 
-  function openAdjustModal(lotId, name, avail) {
-    openModal(`Adjust — ${name}`, `
-      <p class="muted">Available: <strong>${fmtQty(avail)}</strong></p>
+  function openEditLotModal(lot, productName) {
+    openModal(`Edit Stock — ${productName}`, `
       <div class="grid grid-2">
-        <label class="field">Qty Change (+/-)<input id="adjDelta" type="number" step="0.01" placeholder="-1 or +5"></label>
-        <label class="field">Reason *<input id="adjReason" placeholder="Damaged / recount"></label>
+        <label class="field span-full">Product *<input id="elProd" list="dlProducts" value="${esc(productName)}"></label>
+        <label class="field">Stockist *<input id="elStk" list="dlStockists" value="${esc(lot.stockist_name || "")}"></label>
+        <label class="field">Company<input id="elComp" list="dlCompanies" value="${esc(lot.company_name || "")}"></label>
+        <label class="field">Batch<input id="elBatch" value="${esc(lot.batch_no || "")}"></label>
+        <label class="field">Expiry<input id="elExp" value="${esc(lot.expiry_norm || lot.expiry_raw || "")}" placeholder="MM/YYYY"></label>
+        <label class="field">Available Qty<input id="elQty" type="number" step="0.01" min="0" value="${esc(lot.available_qty)}"></label>
+        <label class="field">Buy Rate<input id="elBuy" type="number" step="0.01" min="0" value="${esc(lot.purchase_rate)}"></label>
+        <label class="field">MRP<input id="elMrp" type="number" step="0.01" min="0" value="${esc(lot.mrp)}"></label>
+        <label class="field">PTR<input id="elPtr" type="number" step="0.01" min="0" value="${esc(lot.sale_rate)}"></label>
+        <label class="field">Disc %<input id="elDisc" type="number" step="0.01" min="0" max="100" value="${esc(lot.discount_pct)}"></label>
+        <label class="field">GST %<input id="elGst" type="number" step="0.01" min="0" value="${esc(lot.gst_pct)}"></label>
+        <label class="field">HSN<input id="elHsn" value="${esc(lot.hsn_code || "")}"></label>
+        <label class="field">Pack<input id="elPack" value="${esc(lot.pack_size || "")}"></label>
+        <label class="field span-full">Note<input id="elReason" placeholder="Optional"></label>
       </div>
-      <div style="display:flex;justify-content:flex-end;margin-top:12px">
-        <button class="btn btn-primary" id="btnDoAdjust">Save</button>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;flex-wrap:wrap">
+        <button class="btn" id="btnElCancel">Cancel</button>
+        <button class="btn btn-primary" id="btnElSave">Save</button>
       </div>
     `);
-    $("btnDoAdjust").addEventListener("click", async () => {
+    $("btnElCancel").addEventListener("click", closeModal);
+    $("btnElSave").addEventListener("click", async () => {
+      const btn = $("btnElSave");
+      btn.disabled = true;
       try {
-        await api(`/api/lots/${lotId}/adjust`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ qty_delta: Number($("adjDelta").value), reason: $("adjReason").value }),
+        const res = await api(`/api/lots/${lot.lot_id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            product_name: $("elProd").value.trim(),
+            stockist_name: $("elStk").value.trim(),
+            company_name: $("elComp").value.trim(),
+            batch_no: $("elBatch").value.trim(),
+            expiry_date: $("elExp").value.trim(),
+            available_qty: Number($("elQty").value),
+            purchase_rate: Number($("elBuy").value || 0),
+            mrp: Number($("elMrp").value || 0),
+            sale_rate: Number($("elPtr").value || 0),
+            discount_pct: Number($("elDisc").value || 0),
+            gst_pct: Number($("elGst").value || 0),
+            hsn_code: $("elHsn").value.trim(),
+            pack_size: $("elPack").value.trim(),
+            reason: $("elReason").value.trim(),
+          }),
         });
-        toast("Stock updated");
+        toast(res.changes?.length ? "Stock updated" : "No changes");
         closeModal();
-        loadInventory();
-      } catch (err) { toast(err.message, true); }
+        await Promise.all([loadMeta(), loadInventory(), loadHomeKpis()]);
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+      }
     });
   }
 

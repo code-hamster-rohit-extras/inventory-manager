@@ -245,6 +245,23 @@ class AdjustStockIn(BaseModel):
     reason: str
 
 
+class UpdateLotIn(BaseModel):
+    product_name: str | None = None
+    stockist_name: str | None = None
+    company_name: str | None = None
+    batch_no: str | None = None
+    expiry_date: str | None = None
+    available_qty: float | None = None
+    purchase_rate: float | None = None
+    mrp: float | None = None
+    sale_rate: float | None = None
+    discount_pct: float | None = None
+    gst_pct: float | None = None
+    hsn_code: str | None = None
+    pack_size: str | None = None
+    reason: str = ""
+
+
 class BillItemIn(BaseModel):
     lot_id: int
     qty: float
@@ -692,6 +709,18 @@ def api_adjust_lot(request: Request, lot_id: int, payload: AdjustStockIn) -> dic
     st = _current_store(request)
     try:
         res = st.adjust_lot_stock(lot_id, payload.qty_delta, payload.reason)
+        res["sync"] = st.get_sync_status()
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.put("/api/lots/{lot_id}")
+def api_update_lot(request: Request, lot_id: int, payload: UpdateLotIn) -> dict[str, Any]:
+    st = _current_store(request)
+    actor = _current_user(request)["name"]
+    try:
+        res = st.modify_lot(lot_id, payload.model_dump(exclude_unset=True), actor=actor)
         res["sync"] = st.get_sync_status()
         return res
     except ValueError as exc:

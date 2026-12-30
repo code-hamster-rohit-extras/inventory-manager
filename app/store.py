@@ -609,6 +609,18 @@ class InventoryStore:
             s["stock_movements"].append(p["movement"])
             s["counters"]["movement_id"] = max(int(s["counters"]["movement_id"]), int(p["movement"]["movement_id"]))
 
+        elif etype == "lot_modified":
+            for ent_key, id_field, item in p.get("new_entities", []):
+                s[ent_key][str(item[id_field])] = item
+            for prod in p.get("new_or_updated_products", []):
+                s["products"][str(prod["product_id"])] = prod
+            lot = p["lot"]
+            s["stock_lots"][str(lot["lot_id"])] = lot
+            if p.get("movement"):
+                s["stock_movements"].append(p["movement"])
+            for c_name, c_val in p.get("counters", {}).items():
+                s["counters"][c_name] = max(int(s["counters"].get(c_name, 0)), int(c_val))
+
         elif etype == "sale_created":
             for ent_key, id_field, item in p.get("new_entities", []):
                 if translate_v1_to_v2 and ent_key == "doctors":
@@ -1563,6 +1575,7 @@ class InventoryStore:
                     "free_qty": round_qty(lot.get("free_qty")),
                     "available_qty": self._lot_available(lot_id),
                     "extra_fields": copy.deepcopy(lot.get("extra_fields") or {}),
+                    "modification_log": copy.deepcopy(lot.get("modification_log") or []),
                 },
                 "origin_document": {
                     "doc_id": int(lot["source_doc_id"]),
@@ -1611,6 +1624,157 @@ class InventoryStore:
             }
             self._record_event("stock_adjusted", {"movement": mv})
             return {"lot_id": lot_id, "available_qty": new_avail, "qty_delta": delta}
+
+    def modify_lot(self, lot_id: int, payload: dict[str, Any], actor: str = "Owner") -> dict[str, Any]:
+        with self._lock:
+            existing = self._state["stock_lots"].get(str(lot_id))
+            if not existing:
+                raise ValueError("Stock lot not found.")
+
+            lot = copy.deepcopy(existing)
+            cur_prod = self._state["products"].get(str(lot["product_id"]), {})
+            cur_stk = self._state["stockists"].get(str(lot["stockist_id"]), {})
+            cur_comp = self._state["companies"].get(str(lot.get("company_id")), {})
+            cur_avail = self._lot_available(lot_id)
+
+            tc = {k: int(v) for k, v in self._state["counters"].items()}
+            new_entities: list[tuple[str, str, dict[str, Any]]] = []
+            staged_products: dict[int, dict[str, Any]] = {}
+            changes: list[str] = []
+
+            if "product_name" in payload and payload["product_name"] is not None:
+                pname = str(payload["product_name"]).strip()
+                if not pname:
+                    raise ValueError("Product name cannot be empty.")
+                if normalize_text(pname) != normalize_text(cur_prod.get("canonical_name", "")):
+                    new_pid = self._find_or_prepare_product(
+                        name=pname,
+                        manufacturer=(payload.get("company_name") or cur_comp.get("name") or "").strip(),
+                        hsn_code=str(payload.get("hsn_code") if payload.get("hsn_code") is not None else lot.get("hsn_code", "")).strip(),
+                        pack_size=str(payload.get("pack_size") if payload.get("pack_size") is not None else lot.get("pack_size", "")).strip(),
+                        matched_product_id=None,
+                        staged_products=staged_products,
+                        temp_counters=tc,
+                    )
+                    lot["product_id"] = new_pid
+                    changes.append(f"Product: {cur_prod.get('canonical_name', '')} -> {pname}")
+
+            if "stockist_name" in payload and payload["stockist_name"] is not None:
+                sname = str(payload["stockist_name"]).strip()
+                if not sname:
+                    raise ValueError("Stockist name cannot be empty.")
+                if normalize_text(sname) != normalize_text(cur_stk.get("name", "")):
+                    lot["stockist_id"] = self._find_or_prepare_entity(
+                        "stockists", "stockist_id", sname,
+                        staged_entities=new_entities, temp_counters=tc,
+                    )
+                    changes.append(f"Stockist: {cur_stk.get('name', '')} -> {sname}")
+
+            if "company_name" in payload and payload["company_name"] is not None:
+                cname = str(payload["company_name"]).strip()
+                if normalize_text(cname) != normalize_text(cur_comp.get("name", "")):
+                    lot["company_id"] = (
+                        self._find_or_prepare_entity(
+                            "companies", "company_id", cname,
+                            staged_entities=new_entities, temp_counters=tc,
+                        )
+                        if cname
+                        else None
+                    )
+                    changes.append(f"Company: {cur_comp.get('name', '-') or '-'} -> {cname or '-'}")
+
+            if "batch_no" in payload and payload["batch_no"] is not None:
+                new_batch = normalize_batch(str(payload["batch_no"]))
+                if new_batch != lot.get("batch_no", ""):
+                    changes.append(f"Batch: {lot.get('batch_no') or '-'} -> {new_batch or '-'}")
+                    lot["batch_no"] = new_batch
+
+            if "expiry_date" in payload and payload["expiry_date"] is not None:
+                new_raw = str(payload["expiry_date"]).strip()
+                new_norm = normalize_expiry(new_raw)
+                if new_norm != lot.get("expiry_norm", ""):
+                    changes.append(f"Expiry: {lot.get('expiry_norm') or '-'} -> {new_norm or '-'}")
+                lot["expiry_raw"] = new_raw
+                lot["expiry_norm"] = new_norm
+
+            money_fields = [
+                ("purchase_rate", "Buy Rate"),
+                ("mrp", "MRP"),
+                ("sale_rate", "PTR"),
+                ("discount_pct", "Disc %"),
+                ("gst_pct", "GST %"),
+            ]
+            for key, label in money_fields:
+                if key in payload and payload[key] is not None:
+                    new_val = round_money(payload[key])
+                    if new_val < 0:
+                        raise ValueError(f"{label} cannot be negative.")
+                    if key == "discount_pct" and new_val > 100:
+                        raise ValueError("Disc % cannot exceed 100.")
+                    old_val = round_money(lot.get(key))
+                    if new_val != old_val:
+                        changes.append(f"{label}: {old_val:.2f} -> {new_val:.2f}")
+                        lot[key] = new_val
+
+            for key, label in [("hsn_code", "HSN"), ("pack_size", "Pack")]:
+                if key in payload and payload[key] is not None:
+                    new_s = str(payload[key]).strip()
+                    if new_s != (lot.get(key) or ""):
+                        changes.append(f"{label}: {lot.get(key) or '-'} -> {new_s or '-'}")
+                        lot[key] = new_s
+
+            mv = None
+            new_avail = cur_avail
+            if "available_qty" in payload and payload["available_qty"] is not None:
+                new_avail = round_qty(payload["available_qty"])
+                if new_avail < 0:
+                    raise ValueError("Available quantity cannot be negative.")
+                delta = round_qty(new_avail - cur_avail)
+                if delta != 0:
+                    tc["movement_id"] += 1
+                    note = str(payload.get("reason") or "").strip()
+                    mv = {
+                        "movement_id": tc["movement_id"],
+                        "lot_id": lot_id,
+                        "movement_type": "EDIT",
+                        "qty_delta": delta,
+                        "source_doc_id": None,
+                        "sale_bill_id": None,
+                        "reason": note or f"Edited qty ({cur_avail} -> {new_avail})",
+                        "created_at": utc_now_iso(),
+                    }
+                    changes.append(f"Qty: {cur_avail} -> {new_avail}")
+
+            if not changes:
+                return {"lot_id": lot_id, "available_qty": cur_avail, "changes": []}
+
+            mod_log = list(lot.get("modification_log") or [])
+            mod_log.append(
+                {
+                    "edited_at": utc_now_iso(),
+                    "edited_by": actor,
+                    "reason": str(payload.get("reason") or "").strip(),
+                    "changes": changes,
+                }
+            )
+            lot["modification_log"] = mod_log
+
+            self._record_event(
+                "lot_modified",
+                {
+                    "new_entities": new_entities,
+                    "new_or_updated_products": list(staged_products.values()),
+                    "lot": lot,
+                    "movement": mv,
+                    "counters": {
+                        "product_id": tc["product_id"],
+                        "company_id": tc["company_id"],
+                        "stockist_id": tc["stockist_id"],
+                        "movement_id": tc["movement_id"],
+                    },
+                },
+            )
+            return {"lot_id": lot_id, "available_qty": new_avail, "changes": changes}
 
     # ---------- Bills: Create / Modify / Installment Payments / Void ----------
 
