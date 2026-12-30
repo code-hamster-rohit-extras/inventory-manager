@@ -68,17 +68,26 @@ def generate_estimated_bill_pdf(bill: dict[str, Any], settings: dict[str, str], 
         elements.append(Paragraph("<font color='#b91c1c'><b>*** VOIDED BILL ***</b></font>", sub_center))
     elements.append(Paragraph(html.escape(settings.get("business_name") or "Medical Stock & Supply"), biz_style))
     contact_bits = [b for b in [settings.get("business_address", ""), settings.get("business_phone", "")] if b]
-    elements.append(Paragraph(html.escape(" | ".join(contact_bits)) if contact_bits else "&nbsp;", sub_center))
+    reg_bits = [
+        f"GSTIN: {settings['business_gstin']}" if settings.get("business_gstin") else "",
+        f"DL No: {settings['business_dl_no']}" if settings.get("business_dl_no") else "",
+    ]
+    header_line = " | ".join(x for x in [*contact_bits, *reg_bits] if x)
+    elements.append(Paragraph(html.escape(header_line) if header_line else "&nbsp;", sub_center))
 
     # Meta header box: From Stockist / To Party / Bill Info
     stk_html = (
         f"<b>From Stockist:</b><br/>{html.escape(bill.get('stockist_name', ''))}"
         + (f"<br/>Ph: {html.escape(bill['stockist_phone'])}" if bill.get("stockist_phone") else "")
+        + (f"<br/>GSTIN: {html.escape(bill['stockist_gstin'])}" if bill.get("stockist_gstin") else "")
+        + (f"<br/>DL No: {html.escape(bill['stockist_dl_no'])}" if bill.get("stockist_dl_no") else "")
     )
     pty_html = (
         f"<b>To Party (For Payment):</b><br/>{html.escape(bill.get('party_name', ''))}"
         + (f"<br/>{html.escape(bill['party_clinic'])}" if bill.get("party_clinic") else "")
         + (f"<br/>Ph: {html.escape(bill['party_phone'])}" if bill.get("party_phone") else "")
+        + (f"<br/>GSTIN: {html.escape(bill['party_gstin'])}" if bill.get("party_gstin") else "")
+        + (f"<br/>DL No: {html.escape(bill['party_dl_no'])}" if bill.get("party_dl_no") else "")
     )
     rev_no = int(bill.get("revision_no") or 1)
     rev_line = f"<br/><b>Revision:</b> Rev #{rev_no}" if rev_no > 1 else ""
@@ -115,10 +124,17 @@ def generate_estimated_bill_pdf(bill: dict[str, Any], settings: dict[str, str], 
         ptr_val = float(it.get("ptr", it.get("rate", 0)) or 0)
         mrp_val = float(it.get("mrp_snapshot") or 0)
         bon_val = float(it.get("bonus_pct") or 0)
+        pname_html = html.escape(it["product_name_snapshot"])
+        meta_sub = " | ".join(x for x in [
+            f"HSN: {html.escape(it['hsn_snapshot'])}" if it.get("hsn_snapshot") else "",
+            html.escape(it["pack_snapshot"]) if it.get("pack_snapshot") else "",
+        ] if x)
+        if meta_sub:
+            pname_html += f"<br/><font size='6.5' color='#64748b'>{meta_sub}</font>"
         table_data.append(
             [
                 str(idx),
-                Paragraph(html.escape(it["product_name_snapshot"]), normal_sm),
+                Paragraph(pname_html, normal_sm),
                 it.get("batch_no_snapshot") or "-",
                 it.get("expiry_snapshot") or "-",
                 _qty(it["qty"]),
@@ -158,18 +174,23 @@ def generate_estimated_bill_pdf(bill: dict[str, Any], settings: dict[str, str], 
     elements.append(item_tbl)
     elements.append(Spacer(1, 7))
 
-    # Totals summary including Bonus
+    # Totals summary including Bonus & Credit Notes
     bonus_total = float(bill.get("bonus_total") or 0)
+    credit_total = float(bill.get("credit_total") or 0)
     totals_rows = [
         ["Subtotal (Qty × PTR)", _money(bill["subtotal"])],
         ["Bonus Adjustment", f"- {_money(bonus_total)}"],
         ["Discount", f"- {_money(bill['discount_total'])}"],
         ["Tax / GST", _money(bill["tax_total"])],
-        ["Net Payable", _money(bill["net_total"])],
-        ["Total Paid", _money(bill["amount_paid"])],
-        ["Balance Due", _money(bill["balance_due"])],
+        ["Net Total", _money(bill["net_total"])],
     ]
+    if credit_total > 0:
+        totals_rows.append(["Less: Credit Notes", f"- {_money(credit_total)}"])
+        totals_rows.append(["Adjusted Payable", _money(max(float(bill["net_total"]) - credit_total, 0.0))])
+    totals_rows.append(["Total Paid", _money(bill["amount_paid"])])
+    totals_rows.append(["Balance Due", _money(bill["balance_due"])])
     totals_tbl = Table(totals_rows, colWidths=[44 * mm, 36 * mm], hAlign="RIGHT")
+    last_idx = len(totals_rows) - 1
     totals_tbl.setStyle(
         TableStyle(
             [
@@ -177,7 +198,7 @@ def generate_estimated_bill_pdf(bill: dict[str, Any], settings: dict[str, str], 
                 ("ALIGN", (1, 0), (1, -1), "RIGHT"),
                 ("LINEABOVE", (0, 4), (-1, 4), 0.8, colors.HexColor("#0f172a")),
                 ("FONTNAME", (0, 4), (-1, 4), "Helvetica-Bold"),
-                ("FONTNAME", (0, 6), (-1, 6), "Helvetica-Bold"),
+                ("FONTNAME", (0, last_idx), (-1, last_idx), "Helvetica-Bold"),
                 ("BACKGROUND", (0, 4), (-1, 4), colors.HexColor("#ecfdf5")),
                 ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
                 ("TOPPADDING", (0, 0), (-1, -1), 3.5),
@@ -188,6 +209,63 @@ def generate_estimated_bill_pdf(bill: dict[str, Any], settings: dict[str, str], 
         )
     )
     elements.append(totals_tbl)
+
+    # GST Tax Breakup table (CGST+SGST or IGST)
+    gst_summary = bill.get("gst_summary") or []
+    if gst_summary:
+        tax_mode = bill.get("tax_mode", "INTRA")
+        elements.append(Paragraph(f"GST Breakup ({'IGST Inter-State' if tax_mode == 'INTER' else 'CGST + SGST Intra-State'})", sec_heading))
+        if tax_mode == "INTER":
+            g_rows: list[list[Any]] = [["GST %", "Taxable Value", "IGST", "Total Tax"]]
+            for g in gst_summary:
+                g_rows.append([f"{g['gst_pct']:g}%", _money(g["taxable"]), _money(g["igst"]), _money(g["total_tax"])])
+            g_tbl = Table(g_rows, colWidths=[28 * mm, 54 * mm, 53 * mm, 53 * mm])
+        else:
+            g_rows = [["GST %", "Taxable Value", "CGST", "SGST", "Total Tax"]]
+            for g in gst_summary:
+                g_rows.append([f"{g['gst_pct']:g}%", _money(g["taxable"]), _money(g["cgst"]), _money(g["sgst"]), _money(g["total_tax"])])
+            g_tbl = Table(g_rows, colWidths=[24 * mm, 44 * mm, 40 * mm, 40 * mm, 40 * mm])
+        g_tbl.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e2e8f0")),
+                    ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                    ("FONTSIZE", (0, 0), (-1, -1), 7.5),
+                    ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
+                    ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#cbd5e1")),
+                    ("TOPPADDING", (0, 0), (-1, -1), 3),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                ]
+            )
+        )
+        elements.append(g_tbl)
+
+    # Credit Notes / Sale Returns
+    credit_notes = bill.get("credit_notes") or []
+    if credit_notes:
+        elements.append(Paragraph("Credit Notes / Sale Returns", sec_heading))
+        c_rows: list[list[Any]] = [["CN No.", "Date", "Items & Reason", "Credit Amt"]]
+        for cn in credit_notes:
+            desc = "; ".join(f"{it['product_name']} x{_qty(it['qty'])} ({it['condition']})" for it in cn.get("items") or [])
+            if cn.get("reason"):
+                desc += f" — {cn['reason']}"
+            c_rows.append([cn.get("cn_number", "-"), cn.get("date", "-"), Paragraph(html.escape(desc), normal_sm), _money(cn.get("amount", 0))])
+        c_tbl = Table(c_rows, colWidths=[28 * mm, 22 * mm, 110 * mm, 28 * mm], repeatRows=1)
+        c_tbl.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#991b1b")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                    ("FONTSIZE", (0, 0), (-1, -1), 7.5),
+                    ("ALIGN", (3, 0), (3, -1), "RIGHT"),
+                    ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#cbd5e1")),
+                    ("TOPPADDING", (0, 0), (-1, -1), 3),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                ]
+            )
+        )
+        elements.append(c_tbl)
 
     # Installment Payment Ledger (shown when any payments recorded)
     payments = bill.get("payments") or []

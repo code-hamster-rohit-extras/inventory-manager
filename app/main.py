@@ -292,7 +292,20 @@ class UpdateLotIn(BaseModel):
     gst_pct: float | None = None
     hsn_code: str | None = None
     pack_size: str | None = None
+    rack_location: str | None = None
+    mfg_date: str | None = None
     reason: str = ""
+
+
+class ReturnItemIn(BaseModel):
+    sale_item_id: int
+    qty: float
+    condition: str = "SALEABLE"
+
+
+class SaleReturnIn(BaseModel):
+    items: list[ReturnItemIn]
+    reason: str
 
 
 class BillItemIn(BaseModel):
@@ -313,6 +326,7 @@ class SaleBillIn(BaseModel):
     party_clinic: str = ""
     party_phone: str = ""
     bill_date: str = ""
+    tax_mode: str = "INTRA"
     amount_paid: float = 0
     payment_method: str = "Cash"
     payment_reference: str = ""
@@ -350,6 +364,8 @@ class SettingsUpdateIn(BaseModel):
     business_name: str | None = None
     business_address: str | None = None
     business_phone: str | None = None
+    business_gstin: str | None = None
+    business_dl_no: str | None = None
     payment_footer: str | None = None
 
 
@@ -363,6 +379,8 @@ class CatalogCompanyIn(BaseModel):
     name: str
     phone: str = ""
     address: str = ""
+    gstin: str = ""
+    dl_no: str = ""
 
 
 class CatalogProductIn(BaseModel):
@@ -376,12 +394,16 @@ class CatalogStockistIn(BaseModel):
     name: str
     phone: str = ""
     address: str = ""
+    gstin: str = ""
+    dl_no: str = ""
 
 
 class CatalogPartyIn(BaseModel):
     name: str
     clinic_name: str = ""
     phone: str = ""
+    gstin: str = ""
+    dl_no: str = ""
 
 
 # ---------- Staging Helpers (per-tenant isolated!) ----------
@@ -675,12 +697,24 @@ def api_update_settings(request: Request, payload: SettingsUpdateIn) -> dict[str
     return _current_store(request).update_settings(updates)
 
 
+@app.get("/api/backup/export")
+def api_backup_export(request: Request) -> Response:
+    import json as _json
+    data = _current_store(request).export_backup_data()
+    stamp = date.today().strftime("%Y%m%d")
+    return Response(
+        content=_json.dumps(data, ensure_ascii=False, indent=2),
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="inventory_backup_{stamp}.json"'},
+    )
+
+
 # ---------- Master Catalog CRUD ----------
 
 @app.post("/api/catalog/companies")
 def api_create_company(request: Request, payload: CatalogCompanyIn) -> dict[str, Any]:
     try:
-        return _current_store(request).save_company(payload.name, payload.phone, payload.address)
+        return _current_store(request).save_company(payload.name, payload.phone, payload.address, payload.gstin, payload.dl_no)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -688,7 +722,7 @@ def api_create_company(request: Request, payload: CatalogCompanyIn) -> dict[str,
 @app.put("/api/catalog/companies/{company_id}")
 def api_update_company(request: Request, company_id: int, payload: CatalogCompanyIn) -> dict[str, Any]:
     try:
-        return _current_store(request).save_company(payload.name, payload.phone, payload.address, company_id=company_id)
+        return _current_store(request).save_company(payload.name, payload.phone, payload.address, payload.gstin, payload.dl_no, company_id=company_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -730,7 +764,7 @@ def api_delete_product(request: Request, product_id: int) -> dict[str, Any]:
 @app.post("/api/catalog/stockists")
 def api_create_stockist(request: Request, payload: CatalogStockistIn) -> dict[str, Any]:
     try:
-        return _current_store(request).save_stockist(payload.name, payload.phone, payload.address)
+        return _current_store(request).save_stockist(payload.name, payload.phone, payload.address, payload.gstin, payload.dl_no)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -738,7 +772,7 @@ def api_create_stockist(request: Request, payload: CatalogStockistIn) -> dict[st
 @app.put("/api/catalog/stockists/{stockist_id}")
 def api_update_stockist(request: Request, stockist_id: int, payload: CatalogStockistIn) -> dict[str, Any]:
     try:
-        return _current_store(request).save_stockist(payload.name, payload.phone, payload.address, stockist_id=stockist_id)
+        return _current_store(request).save_stockist(payload.name, payload.phone, payload.address, payload.gstin, payload.dl_no, stockist_id=stockist_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -755,7 +789,7 @@ def api_delete_stockist(request: Request, stockist_id: int) -> dict[str, Any]:
 @app.post("/api/catalog/parties")
 def api_create_party(request: Request, payload: CatalogPartyIn) -> dict[str, Any]:
     try:
-        return _current_store(request).save_party(payload.name, payload.clinic_name, payload.phone)
+        return _current_store(request).save_party(payload.name, payload.clinic_name, payload.phone, payload.gstin, payload.dl_no)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -763,7 +797,7 @@ def api_create_party(request: Request, payload: CatalogPartyIn) -> dict[str, Any
 @app.put("/api/catalog/parties/{party_id}")
 def api_update_party(request: Request, party_id: int, payload: CatalogPartyIn) -> dict[str, Any]:
     try:
-        return _current_store(request).save_party(payload.name, payload.clinic_name, payload.phone, party_id=party_id)
+        return _current_store(request).save_party(payload.name, payload.clinic_name, payload.phone, payload.gstin, payload.dl_no, party_id=party_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1109,6 +1143,23 @@ def api_reverse_payment(request: Request, bill_id: int, payment_id: int, payload
     actor = _current_user(request)["name"]
     try:
         bill = st.reverse_bill_payment(bill_id, payment_id, payload.reason, actor=actor)
+        bill["sync"] = st.get_sync_status()
+        return bill
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/sales/{bill_id}/returns")
+def api_sale_return(request: Request, bill_id: int, payload: SaleReturnIn) -> dict[str, Any]:
+    st = _current_store(request)
+    actor = _current_user(request)["name"]
+    try:
+        bill = st.create_sale_return(
+            bill_id=bill_id,
+            items=[it.model_dump() for it in payload.items],
+            reason=payload.reason,
+            actor=actor,
+        )
         bill["sync"] = st.get_sync_status()
         return bill
     except ValueError as exc:

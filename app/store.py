@@ -170,12 +170,15 @@ def calc_bill_line_amounts(
 
 def _recompute_payment_totals(bill: dict[str, Any]) -> None:
     net = round_money(bill.get("net_total"))
+    credit = round_money(sum(float(cn.get("amount") or 0.0) for cn in bill.get("credit_notes") or []))
+    bill["credit_total"] = credit
+    effective_net = round_money(max(net - credit, 0.0))
     paid = round_money(sum(float(p.get("amount") or 0.0) for p in bill.get("payments") or []))
     paid = max(paid, 0.0)
     bill["amount_paid"] = paid
     if bill.get("is_void"):
         bill["payment_status"] = "VOID"
-    elif paid >= net:
+    elif paid >= effective_net:
         bill["payment_status"] = "PAID"
     elif paid > 0:
         bill["payment_status"] = "PARTIAL"
@@ -202,6 +205,7 @@ def _empty_state(business_name: str = "") -> dict[str, Any]:
             "bill_number": 0,
             "sale_item_id": 0,
             "payment_id": 0,
+            "credit_note_no": 0,
             "movement_id": 0,
             "usage_id": 0,
         },
@@ -209,6 +213,8 @@ def _empty_state(business_name: str = "") -> dict[str, Any]:
             "business_name": business_name or DEFAULT_BUSINESS_NAME,
             "business_address": "",
             "business_phone": "",
+            "business_gstin": "",
+            "business_dl_no": "",
             "payment_footer": "This is an Estimated Bill issued for payment settlement.",
         },
         "companies": {},
@@ -710,6 +716,18 @@ class InventoryStore:
                 b["updated_at"] = p["updated_at"]
                 s["counters"]["payment_id"] = max(int(s["counters"].get("payment_id", 0)), int(p["payment"]["payment_id"]))
 
+        elif etype == "sale_return_recorded":
+            bid = str(p["bill_id"])
+            if bid in s["sale_bills"]:
+                b = s["sale_bills"][bid]
+                b.setdefault("credit_notes", []).append(p["credit_note"])
+                _recompute_payment_totals(b)
+                b["updated_at"] = p["updated_at"]
+            for mv in p.get("movements", []):
+                s["stock_movements"].append(mv)
+            for c_name, c_val in p.get("counters", {}).items():
+                s["counters"][c_name] = max(int(s["counters"].get(c_name, 0)), int(c_val))
+
         elif etype == "payment_updated":
             # Legacy v1 event compatibility
             bid = str(p["bill_id"])
@@ -984,12 +1002,18 @@ class InventoryStore:
             return dict(self._state["settings"])
 
     def update_settings(self, updates: dict[str, str]) -> dict[str, str]:
-        allowed = {"business_name", "business_address", "business_phone", "payment_footer"}
+        allowed = {"business_name", "business_address", "business_phone", "business_gstin", "business_dl_no", "payment_footer"}
         clean = {k: str(v).strip() for k, v in updates.items() if k in allowed and v is not None}
         with self._lock:
             if clean:
                 self._record_event("update_settings", {"updates": clean})
             return dict(self._state["settings"])
+
+    def export_backup_data(self) -> dict[str, Any]:
+        with self._lock:
+            snap = copy.deepcopy(self._state)
+            snap["exported_at"] = utc_now_iso()
+            return snap
 
     def get_meta(self) -> dict[str, Any]:
         with self._lock:
@@ -1022,6 +1046,8 @@ class InventoryStore:
                             "name": c["name"],
                             "phone": c.get("phone", ""),
                             "address": c.get("address", ""),
+                            "gstin": c.get("gstin", ""),
+                            "dl_no": c.get("dl_no", ""),
                         }
                         for c in s["companies"].values()
                     ],
@@ -1034,6 +1060,8 @@ class InventoryStore:
                             "name": st["name"],
                             "phone": st.get("phone", ""),
                             "address": st.get("address", ""),
+                            "gstin": st.get("gstin", ""),
+                            "dl_no": st.get("dl_no", ""),
                         }
                         for st in s["stockists"].values()
                     ],
@@ -1046,6 +1074,8 @@ class InventoryStore:
                             "name": p["name"],
                             "clinic_name": p.get("clinic_name", ""),
                             "phone": p.get("phone", ""),
+                            "gstin": p.get("gstin", ""),
+                            "dl_no": p.get("dl_no", ""),
                         }
                         for p in s["parties"].values()
                     ],
@@ -1057,7 +1087,9 @@ class InventoryStore:
 
     # ---------- Master Catalog CRUD ----------
 
-    def save_company(self, name: str, phone: str = "", address: str = "", company_id: int | None = None) -> dict[str, Any]:
+    def save_company(
+        self, name: str, phone: str = "", address: str = "", gstin: str = "", dl_no: str = "", company_id: int | None = None
+    ) -> dict[str, Any]:
         clean = re.sub(r"\s+", " ", (name or "").strip())
         if not clean:
             raise ValueError("Company name is required.")
@@ -1075,6 +1107,8 @@ class InventoryStore:
                 rec["normalized_name"] = norm
                 rec["phone"] = phone.strip()
                 rec["address"] = address.strip()
+                rec["gstin"] = gstin.strip().upper()
+                rec["dl_no"] = dl_no.strip()
                 cval = None
             else:
                 new_id = int(self._state["counters"]["company_id"]) + 1
@@ -1083,7 +1117,8 @@ class InventoryStore:
                     "name": clean,
                     "normalized_name": norm,
                     "phone": phone.strip(),
-                    "gstin": "",
+                    "gstin": gstin.strip().upper(),
+                    "dl_no": dl_no.strip(),
                     "address": address.strip(),
                     "notes": "",
                     "created_at": utc_now_iso(),
@@ -1176,7 +1211,9 @@ class InventoryStore:
                 raise ValueError("Cannot delete: this product is used by intake docs.")
             self._record_event("catalog_deleted", {"table_key": "products", "id_val": int(product_id)})
 
-    def save_stockist(self, name: str, phone: str = "", address: str = "", stockist_id: int | None = None) -> dict[str, Any]:
+    def save_stockist(
+        self, name: str, phone: str = "", address: str = "", gstin: str = "", dl_no: str = "", stockist_id: int | None = None
+    ) -> dict[str, Any]:
         clean = re.sub(r"\s+", " ", (name or "").strip())
         if not clean:
             raise ValueError("Stockist name is required.")
@@ -1194,6 +1231,8 @@ class InventoryStore:
                 rec["normalized_name"] = norm
                 rec["phone"] = phone.strip()
                 rec["address"] = address.strip()
+                rec["gstin"] = gstin.strip().upper()
+                rec["dl_no"] = dl_no.strip()
                 cval = None
             else:
                 new_id = int(self._state["counters"]["stockist_id"]) + 1
@@ -1202,7 +1241,8 @@ class InventoryStore:
                     "name": clean,
                     "normalized_name": norm,
                     "phone": phone.strip(),
-                    "gstin": "",
+                    "gstin": gstin.strip().upper(),
+                    "dl_no": dl_no.strip(),
                     "address": address.strip(),
                     "notes": "",
                     "created_at": utc_now_iso(),
@@ -1223,7 +1263,9 @@ class InventoryStore:
                 raise ValueError("Cannot delete: this stockist is used by bills.")
             self._record_event("catalog_deleted", {"table_key": "stockists", "id_val": int(stockist_id)})
 
-    def save_party(self, name: str, clinic_name: str = "", phone: str = "", party_id: int | None = None) -> dict[str, Any]:
+    def save_party(
+        self, name: str, clinic_name: str = "", phone: str = "", gstin: str = "", dl_no: str = "", party_id: int | None = None
+    ) -> dict[str, Any]:
         clean = re.sub(r"\s+", " ", (name or "").strip())
         if not clean:
             raise ValueError("Party name is required.")
@@ -1241,6 +1283,8 @@ class InventoryStore:
                 rec["normalized_name"] = norm
                 rec["clinic_name"] = clinic_name.strip()
                 rec["phone"] = phone.strip()
+                rec["gstin"] = gstin.strip().upper()
+                rec["dl_no"] = dl_no.strip()
                 cval = None
             else:
                 new_id = int(self._state["counters"]["party_id"]) + 1
@@ -1250,7 +1294,8 @@ class InventoryStore:
                     "normalized_name": norm,
                     "clinic_name": clinic_name.strip(),
                     "phone": phone.strip(),
-                    "gstin": "",
+                    "gstin": gstin.strip().upper(),
+                    "dl_no": dl_no.strip(),
                     "address": "",
                     "notes": "",
                     "created_at": utc_now_iso(),
@@ -1823,6 +1868,8 @@ class InventoryStore:
                         "gst_pct": round_money(l.get("gst_pct")),
                         "pack_size": l.get("pack_size", ""),
                         "hsn_code": l.get("hsn_code", ""),
+                        "rack_location": l.get("rack_location", ""),
+                        "mfg_date": l.get("mfg_date", ""),
                         "initial_qty": round_qty(l.get("initial_qty")),
                         "free_qty": round_qty(l.get("free_qty")),
                         "available_qty": avail,
@@ -2042,7 +2089,7 @@ class InventoryStore:
                         changes.append(f"{label}: {old_val:.2f} -> {new_val:.2f}")
                         lot[key] = new_val
 
-            for key, label in [("hsn_code", "HSN"), ("pack_size", "Pack")]:
+            for key, label in [("hsn_code", "HSN"), ("pack_size", "Pack"), ("rack_location", "Rack"), ("mfg_date", "Mfg Date")]:
                 if key in payload and payload[key] is not None:
                     new_s = str(payload[key]).strip()
                     if new_s != (lot.get(key) or ""):
@@ -2233,6 +2280,10 @@ class InventoryStore:
             mrp_snap = round_money(mrp_in, default=float(lot.get("mrp") or 0))
             if ptr < 0 or mrp_snap < 0:
                 raise ValueError("MRP and PTR cannot be negative.")
+            if mrp_snap > 0 and ptr > mrp_snap + 0.005:
+                raise ValueError(
+                    f"DPCO rule: PTR (Rs.{ptr:.2f}) cannot exceed MRP (Rs.{mrp_snap:.2f}) for {prod.get('canonical_name', '')}."
+                )
             bonus_pct = round_money(it.get("bonus_pct"))
             disc_pct = round_money(it.get("discount_pct"))
             gst_pct = round_money(it.get("gst_pct"))
@@ -2256,6 +2307,8 @@ class InventoryStore:
                     "lot_id": lot_id,
                     "product_id": int(lot["product_id"]),
                     "product_name_snapshot": prod.get("canonical_name", ""),
+                    "hsn_snapshot": lot.get("hsn_code") or prod.get("hsn_code", ""),
+                    "pack_snapshot": lot.get("pack_size") or prod.get("pack_size", ""),
                     "batch_no_snapshot": lot.get("batch_no", ""),
                     "expiry_snapshot": lot.get("expiry_norm") or lot.get("expiry_raw") or "",
                     "mrp_snapshot": mrp_snap,
@@ -2354,11 +2407,14 @@ class InventoryStore:
                 "stockist_id": stockist_id,
                 "party_id": party_id,
                 "bill_date": bill_date_str,
+                "tax_mode": "INTER" if str(payload.get("tax_mode") or "").upper() == "INTER" else "INTRA",
                 "subtotal": subtotal,
                 "bonus_total": bonus_total,
                 "discount_total": discount_total,
                 "tax_total": tax_total,
                 "net_total": net_total,
+                "credit_total": 0.0,
+                "credit_notes": [],
                 "amount_paid": 0.0,
                 "payment_status": "UNPAID",
                 "payments": payments,
@@ -2409,6 +2465,8 @@ class InventoryStore:
                 raise ValueError("Estimated Bill not found.")
             if old_bill.get("is_void"):
                 raise ValueError("Cannot modify a voided bill.")
+            if old_bill.get("credit_notes"):
+                raise ValueError("Cannot edit a bill that already has Credit Notes. Issue another Credit Note instead.")
 
             now = utc_now_iso()
             tc = dict(self._state["counters"])
@@ -2630,6 +2688,131 @@ class InventoryStore:
             self._record_event("payment_recorded", {"bill_id": bill_id, "payment": rev_entry, "updated_at": now})
             return self.get_sale_bill(bill_id)
 
+    def create_sale_return(
+        self, bill_id: int, items: list[dict[str, Any]], reason: str, actor: str = "Owner"
+    ) -> dict[str, Any]:
+        """Issue a partial/full Sale Return Credit Note (CN-YYYY-XXXX) without deleting the original bill."""
+        clean_reason = (reason or "").strip()
+        if not clean_reason:
+            raise ValueError("A reason is required for a sale return / credit note.")
+        if not items:
+            raise ValueError("Select at least one item to return.")
+        with self._lock:
+            b = self._state["sale_bills"].get(str(bill_id))
+            if not b:
+                raise ValueError("Estimated Bill not found.")
+            if b.get("is_void"):
+                raise ValueError("Cannot create a return on a voided bill.")
+
+            sold_by_id = {
+                int(si["sale_item_id"]): si
+                for si in self._state["sale_bill_items"].values()
+                if int(si["bill_id"]) == int(bill_id)
+            }
+            returned_by_id: dict[int, float] = {}
+            for cn in b.get("credit_notes") or []:
+                for rit in cn.get("items") or []:
+                    sid = int(rit["sale_item_id"])
+                    returned_by_id[sid] = round_qty(returned_by_id.get(sid, 0.0) + float(rit.get("qty") or 0))
+
+            now = utc_now_iso()
+            tc = {k: int(v) for k, v in self._state["counters"].items()}
+            tc["credit_note_no"] = int(tc.get("credit_note_no", 0)) + 1
+            cn_number = f"CN-{date.today().year}-{tc['credit_note_no']:04d}"
+
+            cn_items: list[dict[str, Any]] = []
+            movements: list[dict[str, Any]] = []
+            total_credit = 0.0
+
+            for req in items:
+                sid = int(req["sale_item_id"])
+                si = sold_by_id.get(sid)
+                if not si:
+                    raise ValueError(f"Bill item #{sid} not found on this bill.")
+                ret_qty = round_qty(req.get("qty"))
+                if ret_qty <= 0:
+                    raise ValueError("Return quantity must be greater than zero.")
+                sold_qty = round_qty(si["qty"])
+                max_ret = round_qty(sold_qty - returned_by_id.get(sid, 0.0))
+                if ret_qty > max_ret:
+                    raise ValueError(f"Cannot return {ret_qty} of {si['product_name_snapshot']}; max returnable is {max_ret}.")
+                cond = str(req.get("condition") or "SALEABLE").strip().upper()
+                if cond not in ("SALEABLE", "DAMAGED", "EXPIRED"):
+                    raise ValueError("Return condition must be SALEABLE, DAMAGED, or EXPIRED.")
+
+                credit_amt = round_money(ret_qty * (float(si["line_total"]) / sold_qty)) if sold_qty > 0 else 0.0
+                total_credit = round_money(total_credit + credit_amt)
+                lot_id = int(si["lot_id"])
+                returned_by_id[sid] = round_qty(returned_by_id.get(sid, 0.0) + ret_qty)
+
+                tc["movement_id"] += 1
+                movements.append(
+                    {
+                        "movement_id": tc["movement_id"],
+                        "lot_id": lot_id,
+                        "movement_type": "SALE_RETURN",
+                        "qty_delta": ret_qty,
+                        "source_doc_id": None,
+                        "sale_bill_id": bill_id,
+                        "reason": f"{cn_number} ({cond}): {clean_reason}",
+                        "recorded_by": actor,
+                        "created_at": now,
+                    }
+                )
+                if cond in ("DAMAGED", "EXPIRED"):
+                    lot = self._state["stock_lots"].get(str(lot_id), {})
+                    unit_cost = round_money(lot.get("purchase_rate"))
+                    tc["movement_id"] += 1
+                    movements.append(
+                        {
+                            "movement_id": tc["movement_id"],
+                            "lot_id": lot_id,
+                            "movement_type": "WRITE_OFF",
+                            "qty_delta": -ret_qty,
+                            "source_doc_id": None,
+                            "sale_bill_id": bill_id,
+                            "reason_code": cond,
+                            "reason": f"[{cond}] Returned on {cn_number}: {clean_reason}",
+                            "unit_cost": unit_cost,
+                            "loss_value": round_money(ret_qty * unit_cost),
+                            "recorded_by": actor,
+                            "created_at": now,
+                        }
+                    )
+
+                cn_items.append(
+                    {
+                        "sale_item_id": sid,
+                        "lot_id": lot_id,
+                        "product_name": si["product_name_snapshot"],
+                        "batch_no": si.get("batch_no_snapshot", ""),
+                        "qty": ret_qty,
+                        "condition": cond,
+                        "credit_amount": credit_amt,
+                    }
+                )
+
+            cn_entry = {
+                "cn_number": cn_number,
+                "date": date.today().isoformat(),
+                "amount": total_credit,
+                "reason": clean_reason,
+                "recorded_by": actor,
+                "items": cn_items,
+                "created_at": now,
+            }
+            self._record_event(
+                "sale_return_recorded",
+                {
+                    "bill_id": bill_id,
+                    "credit_note": cn_entry,
+                    "movements": movements,
+                    "counters": {"credit_note_no": tc["credit_note_no"], "movement_id": tc["movement_id"]},
+                    "updated_at": now,
+                },
+            )
+            return self.get_sale_bill(bill_id)
+
     def queue_bill_pdf_and_flush(self, bill: dict[str, Any], pdf_path: Path, overwrite: bool = False) -> None:
         rel = (bill.get("pdf_rel_path") or pdf_path.name).replace("\\", "/")
         remote_folder = f"{DRIVE_BILLS_DIR}/{rel.rsplit('/', 1)[0]}" if "/" in rel else DRIVE_BILLS_DIR
@@ -2649,28 +2832,47 @@ class InventoryStore:
             out["stockist_name"] = stk.get("name", "")
             out["stockist_phone"] = stk.get("phone", "")
             out["stockist_address"] = stk.get("address", "")
+            out["stockist_gstin"] = stk.get("gstin", "")
+            out["stockist_dl_no"] = stk.get("dl_no", "")
             out["party_name"] = pty.get("name", "")
             out["party_clinic"] = pty.get("clinic_name", "")
             out["party_phone"] = pty.get("phone", "")
+            out["party_gstin"] = pty.get("gstin", "")
+            out["party_dl_no"] = pty.get("dl_no", "")
             out["party_address"] = pty.get("address", "")
+            out.setdefault("tax_mode", "INTRA")
             out.setdefault("bonus_total", 0.0)
             out.setdefault("revision_no", 1)
             out.setdefault("payments", [])
+            out.setdefault("credit_notes", [])
             out.setdefault("modification_log", [])
+            credit_total = round_money(sum(float(cn.get("amount") or 0) for cn in out["credit_notes"]))
+            out["credit_total"] = credit_total
+            net = round_money(out["net_total"])
+            effective_net = round_money(max(net - credit_total, 0.0))
+            out["effective_net"] = effective_net
+
             # Compute running balance on each payment ledger row
             running_paid = 0.0
-            net = round_money(out["net_total"])
             enriched_payments = []
             for p in out["payments"]:
                 pc = copy.deepcopy(p)
                 running_paid = round_money(running_paid + float(pc.get("amount") or 0))
                 pc["running_paid"] = running_paid
-                pc["running_due"] = round_money(max(net - running_paid, 0.0))
+                pc["running_due"] = round_money(max(effective_net - running_paid, 0.0))
                 enriched_payments.append(pc)
             out["payments"] = enriched_payments
-            out["balance_due"] = round_money(max(net - float(out["amount_paid"]), 0.0)) if not out.get("is_void") else 0.0
+            out["balance_due"] = round_money(max(effective_net - float(out["amount_paid"]), 0.0)) if not out.get("is_void") else 0.0
+
+            returned_map: dict[int, float] = {}
+            for cn in out["credit_notes"]:
+                for rit in cn.get("items") or []:
+                    sid = int(rit["sale_item_id"])
+                    returned_map[sid] = round_qty(returned_map.get(sid, 0.0) + float(rit.get("qty") or 0))
 
             items = []
+            gst_buckets: dict[float, dict[str, float]] = {}
+            tax_mode = out["tax_mode"]
             for si in sorted(s["sale_bill_items"].values(), key=lambda x: x["sale_item_id"]):
                 if int(si["bill_id"]) != bill_id:
                     continue
@@ -2679,13 +2881,34 @@ class InventoryStore:
                 sic.setdefault("bonus_pct", 0.0)
                 sic.setdefault("bonus_amount", 0.0)
                 lot = s["stock_lots"].get(str(si["lot_id"]), {})
+                prod = s["products"].get(str(si.get("product_id")), {})
                 sd = s["source_documents"].get(str(lot.get("source_doc_id")), {})
                 comp = s["companies"].get(str(lot.get("company_id")), {})
+                sic["hsn_snapshot"] = sic.get("hsn_snapshot") or lot.get("hsn_code") or prod.get("hsn_code", "")
+                sic["pack_snapshot"] = sic.get("pack_snapshot") or lot.get("pack_size") or prod.get("pack_size", "")
+                sic["returned_qty"] = returned_map.get(int(si["sale_item_id"]), 0.0)
+                sic["returnable_qty"] = round_qty(max(float(si["qty"]) - sic["returned_qty"], 0.0))
                 sic["source_doc_id"] = lot.get("source_doc_id")
                 sic["source_bill_no"] = sd.get("bill_no", "")
                 sic["source_company_name"] = comp.get("name") or sd.get("company_name_raw") or ""
                 items.append(sic)
+
+                rate_pct = round_money(sic.get("gst_pct"))
+                calc = calc_bill_line_amounts(
+                    float(sic["qty"]), float(sic["ptr"]), float(sic["bonus_pct"]), float(sic["discount_pct"]), rate_pct
+                )
+                taxable = round_money(calc["line_total"] - calc["tax_amount"])
+                gb = gst_buckets.setdefault(rate_pct, {"gst_pct": rate_pct, "taxable": 0.0, "cgst": 0.0, "sgst": 0.0, "igst": 0.0, "total_tax": 0.0})
+                gb["taxable"] = round_money(gb["taxable"] + taxable)
+                if tax_mode == "INTER":
+                    gb["igst"] = round_money(gb["igst"] + calc["tax_amount"])
+                else:
+                    half = round_money(calc["tax_amount"] / 2.0)
+                    gb["cgst"] = round_money(gb["cgst"] + half)
+                    gb["sgst"] = round_money(gb["sgst"] + (calc["tax_amount"] - half))
+                gb["total_tax"] = round_money(gb["total_tax"] + calc["tax_amount"])
             out["items"] = items
+            out["gst_summary"] = [gst_buckets[k] for k in sorted(gst_buckets.keys())]
             return out
 
     def list_sale_bills(
@@ -2731,11 +2954,13 @@ class InventoryStore:
                 item["party_phone"] = pty.get("phone", "")
                 item["item_count"] = counts.get(int(b["bill_id"]), 0)
                 item["payment_count"] = len(b.get("payments") or [])
+                item["credit_total"] = round_money(sum(float(cn.get("amount") or 0) for cn in b.get("credit_notes") or []))
+                item["effective_net"] = round_money(max(float(item["net_total"]) - item["credit_total"], 0.0))
                 item["revision_no"] = int(b.get("revision_no") or 1)
-                bal = round_money(max(float(item["net_total"]) - float(item["amount_paid"]), 0.0)) if not item.get("is_void") else 0.0
+                bal = round_money(max(item["effective_net"] - float(item["amount_paid"]), 0.0)) if not item.get("is_void") else 0.0
                 item["balance_due"] = bal
                 if not item.get("is_void"):
-                    total_billed += float(item["net_total"])
+                    total_billed += item["effective_net"]
                     total_paid += float(item["amount_paid"])
                     total_due += bal
                 bills.append(item)
@@ -2863,7 +3088,8 @@ class InventoryStore:
                     continue
                 bdate = (b.get("bill_date") or "")[:10]
                 mo = bdate[:7] if re.match(r"^\d{4}-\d{2}$", bdate[:7]) else cur_month
-                net = round_money(b.get("net_total"))
+                credit_tot = round_money(sum(float(cn.get("amount") or 0) for cn in b.get("credit_notes") or []))
+                net = round_money(max(round_money(b.get("net_total")) - credit_tot, 0.0))
                 paid = round_money(b.get("amount_paid"))
                 due = round_money(max(net - paid, 0.0))
 
@@ -2932,7 +3158,7 @@ class InventoryStore:
             sold_90_by_prod: dict[int, float] = {}
             for m in s["stock_movements"]:
                 mtype = m.get("movement_type", "")
-                if mtype not in ("OUT", "EDIT_OUT", "EDIT_RETURN", "VOID_RETURN"):
+                if mtype not in ("OUT", "EDIT_OUT", "EDIT_RETURN", "VOID_RETURN", "SALE_RETURN"):
                     continue
                 lid_str = str(m.get("lot_id"))
                 lot = lot_map.get(lid_str)

@@ -295,6 +295,8 @@
     $("setBizName").value = s.business_name || "";
     $("setBizPhone").value = s.business_phone || "";
     $("setBizAddr").value = s.business_address || "";
+    $("setBizGstin").value = s.business_gstin || "";
+    $("setBizDlNo").value = s.business_dl_no || "";
     $("setFooter").value = s.payment_footer || "";
     if ($("catCompaniesBox")) renderCatalog();
   }
@@ -921,6 +923,8 @@
         <label class="field">GST %<input id="elGst" type="number" step="0.01" min="0" max="100" value="${esc(lot.gst_pct)}"></label>
         <label class="field">HSN<input id="elHsn" value="${esc(lot.hsn_code || "")}"></label>
         <label class="field">Pack<input id="elPack" value="${esc(lot.pack_size || "")}"></label>
+        <label class="field">Rack / Shelf<input id="elRack" value="${esc(lot.rack_location || "")}" placeholder="e.g. A-2"></label>
+        <label class="field">Mfg Date<input id="elMfg" value="${esc(lot.mfg_date || "")}" placeholder="MM/YYYY"></label>
         <label class="field span-full">Note<input id="elReason" placeholder="Optional"></label>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;flex-wrap:wrap">
@@ -986,6 +990,8 @@
             gst_pct: Number($("elGst").value || 0),
             hsn_code: $("elHsn").value.trim(),
             pack_size: $("elPack").value.trim(),
+            rack_location: $("elRack").value.trim(),
+            mfg_date: $("elMfg").value.trim(),
             reason: $("elReason").value.trim(),
           }),
         });
@@ -1047,7 +1053,7 @@
   }
 
   function buildLotOptionsHtml(lots, selectedLotId = null) {
-    return lots.map((l) => `<option value="${l.lot_id}" ${Number(l.lot_id) === Number(selectedLotId) ? "selected" : ""} data-mrp="${l.mrp}" data-ptr="${l.sale_rate}" data-gst="${l.gst_pct}" data-max="${l.available_qty}">
+    return lots.map((l) => `<option value="${l.lot_id}" ${Number(l.lot_id) === Number(selectedLotId) ? "selected" : ""} data-mrp="${l.mrp}" data-ptr="${l.sale_rate}" data-gst="${l.gst_pct}" data-max="${l.available_qty}" data-expstat="${l.expiry_status || ""}" data-exp="${esc(l.expiry_norm || "")}">
       ${esc(l.product_name)} | B:${esc(l.batch_no || "-")} | Exp:${esc(l.expiry_norm || "-")} | Qty:${fmtQty(l.available_qty)}
     </option>`).join("");
   }
@@ -1064,6 +1070,7 @@
       <div class="item-card-grid">
         <label class="field span-full">Product / Lot
           <select class="b-lot">${buildLotOptionsHtml(lots, preset?.lot_id)}</select>
+          <span class="b-expwarn small" style="color:var(--amber);font-weight:700;display:none"></span>
         </label>
         <label class="field">Qty
           <input class="b-qty" type="number" step="0.01" min="0.01" value="${esc(preset?.qty ?? 1)}">
@@ -1089,15 +1096,28 @@
         <strong class="num b-amt">&#8377;0.00</strong>
       </div>
     `;
+    const updateExpWarn = () => {
+      const opt = card.querySelector(".b-lot").selectedOptions[0];
+      const el = card.querySelector(".b-expwarn");
+      if (!el || !opt) return;
+      if (opt.dataset.expstat === "NEAR_EXPIRY") {
+        el.textContent = `Near expiry (${opt.dataset.exp}) — inform party before billing`;
+        el.style.display = "block";
+      } else {
+        el.style.display = "none";
+      }
+    };
     const syncDefaults = () => {
       const opt = card.querySelector(".b-lot").selectedOptions[0];
       if (!opt) return;
       card.querySelector(".b-mrp").value = opt.dataset.mrp || 0;
       card.querySelector(".b-ptr").value = opt.dataset.ptr || 0;
       card.querySelector(".b-gst").value = opt.dataset.gst || 0;
+      updateExpWarn();
       recalcFn();
     };
     card.querySelector(".b-lot").addEventListener("change", syncDefaults);
+    updateExpWarn();
     [".b-qty", ".b-bon", ".b-mrp", ".b-ptr", ".b-disc", ".b-gst"].forEach((sel) => card.querySelector(sel).addEventListener("input", recalcFn));
     card.querySelector(".b-del").addEventListener("click", () => { card.remove(); renumberCards(`#${containerId}`); recalcFn(); });
     container.appendChild(card);
@@ -1182,6 +1202,7 @@
           party_clinic: $("nbClinic").value.trim(),
           party_phone: $("nbPhone").value.trim(),
           bill_date: $("nbDate").value || todayISO(),
+          tax_mode: $("nbTaxMode").value,
           amount_paid: hasPaid ? Number($("nbPaid").value || 0) : 0,
           payment_method: hasPaid ? $("nbPayMethod").value : "Cash",
           notes: $("nbNotes").value.trim(),
@@ -1232,11 +1253,20 @@
   // ---------- Bill Modal ----------
   function openBillModal(bill) {
     const revNo = Number(bill.revision_no || 1);
+    const creditNotes = bill.credit_notes || [];
+    const creditTotal = Number(bill.credit_total || 0);
+    const gstSummary = bill.gst_summary || [];
+    const hasReturnable = !bill.is_void && (bill.items || []).some((it) => Number(it.returnable_qty ?? it.qty) > 0);
+    const gstRows = gstSummary.map((g) => bill.tax_mode === "INTER"
+      ? `<tr><td data-label="GST%">${g.gst_pct}%</td><td data-label="Taxable" class="num">${money(g.taxable)}</td><td data-label="IGST" class="num">${money(g.igst)}</td><td data-label="Tax" class="num">${money(g.total_tax)}</td></tr>`
+      : `<tr><td data-label="GST%">${g.gst_pct}%</td><td data-label="Taxable" class="num">${money(g.taxable)}</td><td data-label="CGST" class="num">${money(g.cgst)}</td><td data-label="SGST" class="num">${money(g.sgst)}</td><td data-label="Tax" class="num">${money(g.total_tax)}</td></tr>`
+    ).join("");
+
     const rows = (bill.items || []).map((it) => `<tr>
-      <td data-label="Product">${esc(it.product_name_snapshot)}<div class="small muted">${esc(it.source_company_name || "-")} / ${esc(it.source_bill_no || "Doc#" + it.source_doc_id)}</div></td>
+      <td data-label="Product">${esc(it.product_name_snapshot)}<div class="small muted">${esc([it.hsn_snapshot ? "HSN " + it.hsn_snapshot : "", it.pack_snapshot || "", it.source_company_name || "-"].filter(Boolean).join(" • "))}</div></td>
       <td data-label="Batch" class="mono">${esc(it.batch_no_snapshot || "-")}</td>
       <td data-label="Expiry">${esc(it.expiry_snapshot || "-")}</td>
-      <td data-label="Qty" class="num">${fmtQty(it.qty)}</td>
+      <td data-label="Qty" class="num">${fmtQty(it.qty)}${it.returned_qty > 0 ? `<div class="small" style="color:var(--red)">-${fmtQty(it.returned_qty)} ret</div>` : ""}</td>
       <td data-label="Bonus%" class="num">${Number(it.bonus_pct || 0)}%</td>
       <td data-label="MRP" class="num">${money(it.mrp_snapshot)}</td>
       <td data-label="PTR" class="num">${money(it.ptr ?? it.rate)}</td>
@@ -1286,18 +1316,24 @@
         <div class="row"><span>Discount</span><span>- ${money(bill.discount_total)}</span></div>
         <div class="row"><span>GST</span><span>${money(bill.tax_total)}</span></div>
         <div class="row grand"><span>Total</span><span>${money(bill.net_total)}</span></div>
+        ${creditTotal > 0 ? `<div class="row"><span>Credit Notes</span><span style="color:var(--red)">- ${money(creditTotal)}</span></div><div class="row"><span>Adjusted Payable</span><strong>${money(bill.effective_net ?? Math.max(bill.net_total - creditTotal, 0))}</strong></div>` : ""}
         <div class="row"><span>Paid</span><strong style="color:var(--green)">${money(bill.amount_paid)}</strong></div>
         <div class="row"><span>Due</span><strong style="color:var(--red)">${money(bill.balance_due)}</strong></div>
       </div>
 
-      <div class="record-card-actions" style="border-top:none;padding-top:0">
+      ${gstSummary.length ? `<div class="sec-block"><h3><span>GST Breakup (${bill.tax_mode === "INTER" ? "IGST" : "CGST + SGST"})</span></h3><table class="m-tbl"><thead><tr><th>GST%</th><th class="num">Taxable</th>${bill.tax_mode === "INTER" ? `<th class="num">IGST</th>` : `<th class="num">CGST</th><th class="num">SGST</th>`}<th class="num">Tax</th></tr></thead><tbody>${gstRows}</tbody></table></div>` : ""}
+
+      <div class="record-card-actions" style="border-top:none;padding-top:8px">
         <a class="btn btn-primary btn-sm" href="/api/sales/${bill.bill_id}/pdf" target="_blank" rel="noopener">Print PDF</a>
         <a class="btn btn-sm" href="/api/sales/${bill.bill_id}/pdf" download="${esc(bill.bill_number)}_ESTIMATED_BILL.pdf">Download</a>
         <button class="btn btn-whatsapp btn-sm" id="btnShareWaModal">WhatsApp</button>
-        ${!bill.is_void ? `<button class="btn btn-soft btn-sm" id="btnEditBillModal">Edit</button>` : ""}
+        ${hasReturnable ? `<button class="btn btn-sm" id="btnReturnBill">Return / CN</button>` : ""}
+        ${!bill.is_void && !creditNotes.length ? `<button class="btn btn-soft btn-sm" id="btnEditBillModal">Edit</button>` : ""}
         ${!bill.is_void ? `<button class="btn btn-danger btn-sm" id="btnVoidBill">Void</button>` : ""}
       </div>
       ${bill.is_void ? `<div class="banner banner-err" style="margin-top:10px">Voided: ${esc(bill.void_reason)}</div>` : ""}
+
+      ${creditNotes.length ? `<div class="sec-block"><h3><span>Credit Notes / Returns</span><span class="badge badge-void">${creditNotes.length}</span></h3>${creditNotes.map((cn) => `<div class="mod-log-item"><div><strong class="mono">${esc(cn.cn_number)}</strong> &bull; ${esc(cn.date)} &bull; <strong style="color:var(--red)">-${money(cn.amount)}</strong></div><div class="muted">${esc(cn.reason)}</div><ul>${(cn.items || []).map((it) => `<li>${esc(it.product_name)} &times; ${fmtQty(it.qty)} (${esc(it.condition)}) — ${money(it.credit_amount)}</li>`).join("")}</ul></div>`).join("")}</div>` : ""}
 
       <div class="sec-block">
         <h3><span>Payments</span><span class="badge badge-unknown">${payments.length}</span></h3>
@@ -1326,6 +1362,7 @@
     `);
 
     $("btnShareWaModal").addEventListener("click", () => shareBillWhatsApp(bill));
+    $("btnReturnBill")?.addEventListener("click", () => openSaleReturnModal(bill));
     $("btnEditBillModal")?.addEventListener("click", () => openEditBillModal(bill));
     $("btnAddPayment")?.addEventListener("click", async () => {
       const amt = Number($("payAmt").value || 0);
@@ -1366,6 +1403,51 @@
           body: JSON.stringify({ reason }),
         });
         toast("Bill voided");
+        openBillModal(updated);
+        loadRegister();
+        loadHomeKpis();
+      } catch (err) { toast(err.message, true); }
+    });
+  }
+
+  function openSaleReturnModal(bill) {
+    const returnable = (bill.items || []).filter((it) => Number(it.returnable_qty ?? it.qty) > 0);
+    openModal(`Sale Return / Credit Note — ${bill.bill_number}`, `
+      <div class="stack-list" id="cnItemsList" style="margin-bottom:12px">
+        ${returnable.map((it) => `
+          <div class="item-card" data-sid="${it.sale_item_id}">
+            <div class="item-card-head">
+              <strong>${esc(it.product_name_snapshot)} <span class="mono small muted">(${esc(it.batch_no_snapshot || "-")})</span></strong>
+              <span class="badge badge-unknown">Max: ${fmtQty(it.returnable_qty ?? it.qty)}</span>
+            </div>
+            <div class="grid grid-2">
+              <label class="field">Return Qty<input class="cn-qty" type="number" step="0.01" min="0" max="${esc(it.returnable_qty ?? it.qty)}" value="0"></label>
+              <label class="field">Condition<select class="cn-cond"><option value="SALEABLE">Saleable (back to stock)</option><option value="DAMAGED">Damaged (auto write-off)</option><option value="EXPIRED">Expired (auto write-off)</option></select></label>
+            </div>
+          </div>`).join("")}
+      </div>
+      <label class="field" style="margin-bottom:12px">Reason *<input id="cnReason" placeholder="Unsold / damaged / near expiry"></label>
+      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap">
+        <button class="btn" id="btnCnCancel">Cancel</button>
+        <button class="btn btn-primary" id="btnCnSave">Issue Credit Note</button>
+      </div>
+    `);
+    $("btnCnCancel").addEventListener("click", () => openBillModal(bill));
+    $("btnCnSave").addEventListener("click", async () => {
+      const reason = $("cnReason").value.trim();
+      if (!reason) return toast("Enter a return reason.", true);
+      const items = [];
+      document.querySelectorAll("#cnItemsList .item-card").forEach((card) => {
+        const qty = Number(card.querySelector(".cn-qty").value || 0);
+        if (qty > 0) items.push({ sale_item_id: Number(card.dataset.sid), qty, condition: card.querySelector(".cn-cond").value });
+      });
+      if (!items.length) return toast("Enter qty > 0 for at least one item.", true);
+      try {
+        const updated = await api(`/api/sales/${bill.bill_id}/returns`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items, reason }),
+        });
+        toast("Credit note issued");
         openBillModal(updated);
         loadRegister();
         loadHomeKpis();
@@ -1833,6 +1915,8 @@
             <label class="field span-full">Name *<input id="ecName" value="${esc(c.name)}"></label>
             <label class="field">Phone<input id="ecPhone" value="${esc(c.phone || "")}"></label>
             <label class="field">Address<input id="ecAddr" value="${esc(c.address || "")}"></label>
+            <label class="field">GSTIN<input id="ecGstin" value="${esc(c.gstin || "")}"></label>
+            <label class="field">DL No.<input id="ecDlNo" value="${esc(c.dl_no || "")}"></label>
           </div>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
             <button class="btn" id="btnEcCancel">Cancel</button>
@@ -1844,7 +1928,7 @@
           try {
             await api(`/api/catalog/companies/${c.company_id}`, {
               method: "PUT", headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ name: $("ecName").value.trim(), phone: $("ecPhone").value.trim(), address: $("ecAddr").value.trim() }),
+              body: JSON.stringify({ name: $("ecName").value.trim(), phone: $("ecPhone").value.trim(), address: $("ecAddr").value.trim(), gstin: $("ecGstin").value.trim(), dl_no: $("ecDlNo").value.trim() }),
             });
             toast("Company updated"); closeModal(); await loadMeta();
           } catch (err) { toast(err.message, true); }
@@ -1909,6 +1993,8 @@
             <label class="field span-full">Name *<input id="esName" value="${esc(s.name)}"></label>
             <label class="field">Phone<input id="esPhone" value="${esc(s.phone || "")}"></label>
             <label class="field">Address<input id="esAddr" value="${esc(s.address || "")}"></label>
+            <label class="field">GSTIN<input id="esGstin" value="${esc(s.gstin || "")}"></label>
+            <label class="field">DL No.<input id="esDlNo" value="${esc(s.dl_no || "")}"></label>
           </div>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
             <button class="btn" id="btnEsCancel">Cancel</button>
@@ -1920,7 +2006,7 @@
           try {
             await api(`/api/catalog/stockists/${s.stockist_id}`, {
               method: "PUT", headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ name: $("esName").value.trim(), phone: $("esPhone").value.trim(), address: $("esAddr").value.trim() }),
+              body: JSON.stringify({ name: $("esName").value.trim(), phone: $("esPhone").value.trim(), address: $("esAddr").value.trim(), gstin: $("esGstin").value.trim(), dl_no: $("esDlNo").value.trim() }),
             });
             toast("Stockist updated"); closeModal(); await loadMeta();
           } catch (err) { toast(err.message, true); }
@@ -1945,6 +2031,8 @@
             <label class="field span-full">Name *<input id="etyName" value="${esc(p.name)}"></label>
             <label class="field">Clinic / Firm / Place<input id="etyClinic" value="${esc(p.clinic_name || "")}"></label>
             <label class="field">Party WhatsApp<input id="etyPhone" value="${esc(p.phone || "")}"></label>
+            <label class="field">GSTIN<input id="etyGstin" value="${esc(p.gstin || "")}"></label>
+            <label class="field">DL No.<input id="etyDlNo" value="${esc(p.dl_no || "")}"></label>
           </div>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
             <button class="btn" id="btnEtyCancel">Cancel</button>
@@ -1956,7 +2044,7 @@
           try {
             await api(`/api/catalog/parties/${p.party_id}`, {
               method: "PUT", headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ name: $("etyName").value.trim(), clinic_name: $("etyClinic").value.trim(), phone: $("etyPhone").value.trim() }),
+              body: JSON.stringify({ name: $("etyName").value.trim(), clinic_name: $("etyClinic").value.trim(), phone: $("etyPhone").value.trim(), gstin: $("etyGstin").value.trim(), dl_no: $("etyDlNo").value.trim() }),
             });
             toast("Party updated"); closeModal(); await loadMeta();
           } catch (err) { toast(err.message, true); }
@@ -1978,9 +2066,9 @@
     try {
       await api("/api/catalog/companies", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, phone: $("newCompPhone").value.trim(), address: $("newCompAddr").value.trim() }),
+        body: JSON.stringify({ name, phone: $("newCompPhone").value.trim(), address: $("newCompAddr").value.trim(), gstin: $("newCompGstin").value.trim(), dl_no: $("newCompDlNo").value.trim() }),
       });
-      $("newCompName").value = ""; $("newCompPhone").value = ""; $("newCompAddr").value = "";
+      $("newCompName").value = ""; $("newCompPhone").value = ""; $("newCompAddr").value = ""; $("newCompGstin").value = ""; $("newCompDlNo").value = "";
       toast("Company added"); await loadMeta();
     } catch (err) { toast(err.message, true); }
   });
@@ -1990,9 +2078,9 @@
     try {
       await api("/api/catalog/stockists", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, phone: $("newStkPhone").value.trim(), address: $("newStkAddr").value.trim() }),
+        body: JSON.stringify({ name, phone: $("newStkPhone").value.trim(), address: $("newStkAddr").value.trim(), gstin: $("newStkGstin").value.trim(), dl_no: $("newStkDlNo").value.trim() }),
       });
-      $("newStkName").value = ""; $("newStkPhone").value = ""; $("newStkAddr").value = "";
+      $("newStkName").value = ""; $("newStkPhone").value = ""; $("newStkAddr").value = ""; $("newStkGstin").value = ""; $("newStkDlNo").value = "";
       toast("Stockist added"); await loadMeta();
     } catch (err) { toast(err.message, true); }
   });
@@ -2002,9 +2090,9 @@
     try {
       await api("/api/catalog/parties", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, clinic_name: $("newPtyClinic").value.trim(), phone: $("newPtyPhone").value.trim() }),
+        body: JSON.stringify({ name, clinic_name: $("newPtyClinic").value.trim(), phone: $("newPtyPhone").value.trim(), gstin: $("newPtyGstin").value.trim(), dl_no: $("newPtyDlNo").value.trim() }),
       });
-      $("newPtyName").value = ""; $("newPtyClinic").value = ""; $("newPtyPhone").value = "";
+      $("newPtyName").value = ""; $("newPtyClinic").value = ""; $("newPtyPhone").value = ""; $("newPtyGstin").value = ""; $("newPtyDlNo").value = "";
       toast("Party added"); await loadMeta();
     } catch (err) { toast(err.message, true); }
   });
@@ -2014,12 +2102,13 @@
     try {
       await api("/api/settings", {
         method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ business_name: $("setBizName").value, business_phone: $("setBizPhone").value, business_address: $("setBizAddr").value, payment_footer: $("setFooter").value }),
+        body: JSON.stringify({ business_name: $("setBizName").value, business_phone: $("setBizPhone").value, business_address: $("setBizAddr").value, business_gstin: $("setBizGstin").value, business_dl_no: $("setBizDlNo").value, payment_footer: $("setFooter").value }),
       });
       toast("Saved");
       loadMeta();
     } catch (err) { toast(err.message, true); }
   });
+  $("btnBackupJson").addEventListener("click", () => { flashLoader("Preparing backup..."); window.location = "/api/backup/export"; });
 
   $("btnSignOut").addEventListener("click", async () => {
     showLoader("Signing out...", true);

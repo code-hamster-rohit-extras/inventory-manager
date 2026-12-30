@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <title>Inventory Manager</title>
-  <link rel="stylesheet" href="/static/styles.css?v=16">
+  <link rel="stylesheet" href="/static/styles.css?v=17">
 </head>
 <body>
   <header class="app-header">
@@ -213,6 +213,12 @@
           <label class="field">Date
             <input id="nbDate" type="date">
           </label>
+          <label class="field">Tax Type
+            <select id="nbTaxMode">
+              <option value="INTRA">CGST + SGST</option>
+              <option value="INTER">IGST</option>
+            </select>
+          </label>
           <label class="field">Notes
             <input id="nbNotes" placeholder="Optional">
           </label>
@@ -322,6 +328,12 @@
           <label class="field">Address
             <input id="setBizAddr" placeholder="Address">
           </label>
+          <label class="field">GSTIN
+            <input id="setBizGstin" placeholder="Optional">
+          </label>
+          <label class="field">DL No.
+            <input id="setBizDlNo" placeholder="20B / 21B (optional)">
+          </label>
           <label class="field">Bill Footer
             <input id="setFooter">
           </label>
@@ -336,6 +348,8 @@
           <label class="field">New Company<input id="newCompName" placeholder="Company name"></label>
           <label class="field">Phone<input id="newCompPhone" placeholder="Optional"></label>
           <label class="field">Address<input id="newCompAddr" placeholder="Optional"></label>
+          <label class="field">GSTIN<input id="newCompGstin" placeholder="Optional"></label>
+          <label class="field">DL No.<input id="newCompDlNo" placeholder="Optional"></label>
           <div class="span-full" style="display:flex;justify-content:flex-end"><button class="btn btn-primary btn-sm" id="btnAddCompany">+ Add Company</button></div>
         </div>
       </div>
@@ -347,6 +361,8 @@
           <label class="field">New Stockist<input id="newStkName" placeholder="Stockist name"></label>
           <label class="field">Phone<input id="newStkPhone" placeholder="Optional"></label>
           <label class="field">Address<input id="newStkAddr" placeholder="Optional"></label>
+          <label class="field">GSTIN<input id="newStkGstin" placeholder="Optional"></label>
+          <label class="field">DL No.<input id="newStkDlNo" placeholder="Optional"></label>
           <div class="span-full" style="display:flex;justify-content:flex-end"><button class="btn btn-primary btn-sm" id="btnAddStockist">+ Add Stockist</button></div>
         </div>
       </div>
@@ -358,6 +374,8 @@
           <label class="field">New Party<input id="newPtyName" placeholder="Party name"></label>
           <label class="field">Clinic / Firm / Place<input id="newPtyClinic" placeholder="Optional"></label>
           <label class="field">Party WhatsApp<input id="newPtyPhone" placeholder="Optional"></label>
+          <label class="field">GSTIN<input id="newPtyGstin" placeholder="Optional"></label>
+          <label class="field">DL No.<input id="newPtyDlNo" placeholder="Optional"></label>
           <div class="span-full" style="display:flex;justify-content:flex-end"><button class="btn btn-primary btn-sm" id="btnAddParty">+ Add Party</button></div>
         </div>
       </div>
@@ -365,7 +383,10 @@
       <div class="card">
         <h2 class="card-title">
           <span>Google Drive</span>
-          <button class="btn btn-sm btn-primary" id="btnSyncNowSettings">Sync Now</button>
+          <div class="toolbar-group">
+            <button class="btn btn-sm" id="btnBackupJson">Backup JSON</button>
+            <button class="btn btn-sm btn-primary" id="btnSyncNowSettings">Sync Now</button>
+          </div>
         </h2>
         <div id="syncStatusBox" class="muted">Loading...</div>
       </div>
@@ -509,6 +530,6 @@
     </div>
   </div>
   <div class="toast" id="toast"></div>
-  <script src="/static/app.js?v=16"></script>
+  <script src="/static/app.js?v=17"></script>
 </body>
 </html>
