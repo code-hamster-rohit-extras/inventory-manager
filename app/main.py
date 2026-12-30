@@ -1190,6 +1190,7 @@ def api_sharing_mine(request: Request) -> dict[str, Any]:
     email = _user_email(sess)
     return {
         **sharing_registry.get_my_settings(_user_owner_id(sess), email, sess.get("name", "")),
+        **sharing_registry.get_health(),
         "viewer_email": email,
         "drive_mode": sess.get("drive_mode", "master_drive"),
         "can_share": sess.get("role") == "OWNER",
@@ -1217,6 +1218,8 @@ def api_sharing_update(request: Request, payload: SharingSettingsIn) -> dict[str
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
 
 
 @app.get("/api/sharing/available")

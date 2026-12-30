@@ -1,5 +1,5 @@
 /* Inventory Manager Service Worker — shell cache only, never caches API or OAuth. */
-const CACHE_NAME = "inv-shell-v18";
+const CACHE_NAME = "inv-shell-v19";
 const OFFLINE_URL = "/static/offline.html";
 const SHELL_ASSETS = [
   OFFLINE_URL,

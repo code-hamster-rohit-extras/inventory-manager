@@ -248,6 +248,19 @@
   document.querySelectorAll("[data-tab]").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
   document.querySelectorAll("[data-jump]").forEach((card) => card.addEventListener("click", () => switchTab(card.dataset.jump)));
 
+  async function loadHomeKpis() {
+    try {
+      const h = await api("/api/health");
+      if (h.needs_reauth) { $("lockOverlay").classList.add("open"); return; }
+      const st = h.stats || {};
+      if ($("kpiProducts")) $("kpiProducts").textContent = st.active_products ?? 0;
+      if ($("kpiBills")) $("kpiBills").textContent = st.sales_count ?? 0;
+      if ($("kpiBilled")) $("kpiBilled").textContent = money(st.total_billed || 0);
+      if ($("kpiDue")) $("kpiDue").textContent = money(st.total_due || 0);
+      if (h.storage) renderSyncPill(h.storage);
+    } catch { /* ignore */ }
+  }
+
   async function loadMeta() {
     state.meta = await api("/api/meta");
     const fillDl = (id, arr, key = "name") => {

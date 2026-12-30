@@ -123,6 +123,17 @@
     renderEmails();
     if (!res.can_share) {
       $("mySharingControls").innerHTML = `<div class="banner banner-info">Only the owner can edit sharing settings.</div>`;
+      return;
+    }
+    const existingWarn = document.getElementById("shRegWarn");
+    if (existingWarn) existingWarn.remove();
+    if (res.registry_ok === false && res.registry_error) {
+      const warn = document.createElement("div");
+      warn.id = "shRegWarn";
+      warn.className = "banner banner-warn";
+      warn.style.marginBottom = "12px";
+      warn.textContent = res.registry_error;
+      $("mySharingControls").prepend(warn);
     }
   }
 
