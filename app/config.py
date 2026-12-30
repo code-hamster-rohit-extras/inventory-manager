@@ -25,14 +25,13 @@ def _as_float(value: str | None, default: float) -> float:
         return default
 
 
-# Detect Vercel / read-only serverless environment (filesystem is read-only except /tmp)
+# Serverless hosts (e.g. Vercel) are read-only outside /tmp
 IS_VERCEL = (
     _as_bool(os.getenv("VERCEL"), False)
     or bool(os.getenv("VERCEL_ENV"))
     or not os.access(BASE_DIR, os.W_OK)
 )
 
-# Force /tmp/inventory_cache on serverless/read-only hosts even if APP_CACHE_DIR=temp_cache was pasted into Vercel env vars.
 if IS_VERCEL:
     APP_CACHE_DIR = Path("/tmp/inventory_cache")
 else:
@@ -51,9 +50,7 @@ for _folder in (APP_CACHE_DIR, UPLOADS_DIR, BILLS_DIR, EVENTS_CACHE_DIR):
 
 DEFAULT_BUSINESS_NAME = os.getenv("DEFAULT_BUSINESS_NAME", "Medical Stock & Supply").strip()
 
-# Single unified Google OAuth2 "Web application" client used everywhere:
-#   - Per-user "Continue with Google" (each user connects their own 15 GB Google Drive)
-#   - Optional master Drive registry (`_system/sharing.json` via GDRIVE_REFRESH_TOKEN)
+# Single Google "Web application" OAuth client used for user sign-in and optional /shared registry
 GDRIVE_WEB_CLIENT_ID = (
     os.getenv("GDRIVE_WEB_CLIENT_ID", "").strip()
     or os.getenv("GDRIVE_CLIENT_ID", "").strip()
@@ -65,7 +62,6 @@ GDRIVE_WEB_CLIENT_SECRET = (
 )
 GOOGLE_REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI", "").strip()
 
-# Aliases kept so internal master Drive client reuses the exact same Web OAuth client
 GDRIVE_CLIENT_ID = GDRIVE_WEB_CLIENT_ID
 GDRIVE_CLIENT_SECRET = GDRIVE_WEB_CLIENT_SECRET
 GDRIVE_REFRESH_TOKEN = os.getenv("GDRIVE_REFRESH_TOKEN", "").strip()
@@ -81,19 +77,14 @@ elif _requested_mode == "local_temp":
 else:
     STORAGE_MODE = "gdrive" if GDRIVE_CONFIGURED else "local_temp"
 
-# On Vercel serverless, background threads get frozen immediately after HTTP response returns.
-# Force synchronous write-through to Google Drive so zero bills/photos are ever dropped!
 SYNC_WRITE_THROUGH = _as_bool(os.getenv("SYNC_WRITE_THROUGH"), IS_VERCEL)
 
-# Compact event log into _system/state.json every N events
 COMPACT_EVERY_N_EVENTS = int(os.getenv("COMPACT_EVERY_N_EVENTS", "15"))
 SYNC_INTERVAL_SEC = float(os.getenv("SYNC_INTERVAL_SEC", "2.0"))
 REMOTE_CHECK_INTERVAL_SEC = float(os.getenv("REMOTE_CHECK_INTERVAL_SEC", "60.0"))
 
-# Optional legacy passcode (also lets owner claim the existing "default" workspace during transition)
 APP_PASSCODE = os.getenv("APP_PASSCODE", "").strip()
 SESSION_SECRET = os.getenv("SESSION_SECRET", "").strip()
-ALLOW_SIGNUP = _as_bool(os.getenv("ALLOW_SIGNUP"), True)
 
 # Gemini primary free-tier settings
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()

@@ -2,7 +2,7 @@
   "use strict";
 
   const state = {
-    auth: { user: null, allow_signup: true, legacy_passcode_available: false },
+    auth: { user: null },
     meta: { companies: [], stockists: [], parties: [], products: [], settings: {} },
     selectedFiles: [],
     stagedImages: [],
@@ -44,13 +44,12 @@
     const resp = await fetch(url, opts);
     if (resp.status === 401 && !url.startsWith("/api/auth/")) {
       $("lockOverlay").classList.add("open");
-      throw new Error("Please sign in first.");
+      throw new Error("Sign in required.");
     }
     if (!resp.ok) {
       let detail = `HTTP ${resp.status}`;
       try {
-        const j = await resp.json();
-        detail = j.detail || detail;
+        detail = (await resp.json()).detail || detail;
       } catch {
         detail = await resp.text().catch(() => detail);
       }
@@ -59,25 +58,23 @@
     return resp.json();
   }
 
-  function openModal(title, htmlContent) {
+  function openModal(title, html) {
     $("modalTitle").textContent = title;
-    $("modalBody").innerHTML = htmlContent;
+    $("modalBody").innerHTML = html;
     $("modalBackdrop").classList.add("open");
   }
   function closeModal() {
     $("modalBackdrop").classList.remove("open");
   }
   $("btnCloseModal").addEventListener("click", closeModal);
-  $("modalBackdrop").addEventListener("click", (e) => {
-    if (e.target === $("modalBackdrop")) closeModal();
-  });
+  $("modalBackdrop").addEventListener("click", (e) => { if (e.target === $("modalBackdrop")) closeModal(); });
 
   function showLightbox(url) {
-    openModal("Original Photo", `<img class="lightbox-img" src="${esc(url)}" alt="Bill Photo">`);
+    openModal("Photo", `<img class="lightbox-img" src="${esc(url)}" alt="Photo">`);
   }
   window.__lightbox = showLightbox;
 
-  // ---------- Tab Navigation ----------
+  // Navigation
   function switchTab(tab) {
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
     document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
@@ -88,12 +85,8 @@
     if (tab === "settings") loadSettingsAndHealth();
     if (tab === "intake") { loadIntakeHistory(); loadHomeKpis(); }
   }
-  document.querySelectorAll("[data-tab]").forEach((btn) =>
-    btn.addEventListener("click", () => switchTab(btn.dataset.tab))
-  );
-  document.querySelectorAll("[data-jump]").forEach((card) =>
-    card.addEventListener("click", () => switchTab(card.dataset.jump))
-  );
+  document.querySelectorAll("[data-tab]").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
+  document.querySelectorAll("[data-jump]").forEach((card) => card.addEventListener("click", () => switchTab(card.dataset.jump)));
 
   function updateStepper(stage) {
     const s1 = $("step1"), s2 = $("step2"), s3 = $("step3");
@@ -107,16 +100,16 @@
   async function loadHomeKpis() {
     try {
       const h = await api("/api/health");
+      if (h.needs_reauth) { $("lockOverlay").classList.add("open"); return; }
       const st = h.stats || {};
       $("kpiProducts").textContent = st.active_products ?? 0;
       $("kpiBills").textContent = st.sales_count ?? 0;
       $("kpiBilled").textContent = money(st.total_billed || 0);
       $("kpiDue").textContent = money(st.total_due || 0);
       if (h.storage) renderSyncPill(h.storage);
-    } catch { /* transient */ }
+    } catch { /* ignore */ }
   }
 
-  // ---------- Meta / Autocomplete ----------
   async function loadMeta() {
     state.meta = await api("/api/meta");
     const fillDl = (id, arr, key = "name") => {
@@ -127,15 +120,16 @@
     fillDl("dlParties", state.meta.parties);
     fillDl("dlProducts", state.meta.products, "canonical_name");
 
-    const stockistOpts = (allLabel) =>
-      `<option value="">${allLabel}</option>` +
+    const stockistOpts = (label) =>
+      `<option value="">${label}</option>` +
       (state.meta.stockists || []).map((s) => `<option value="${s.stockist_id}">${esc(s.name)}</option>`).join("");
+
     const curStk = $("stockStockistFilter").value;
     $("stockStockistFilter").innerHTML = stockistOpts("All Stockists");
     $("stockStockistFilter").value = curStk;
 
     const curNbStk = $("nbStockist").value;
-    $("nbStockist").innerHTML = stockistOpts("Select Stockist...");
+    $("nbStockist").innerHTML = stockistOpts("Select stockist...");
     $("nbStockist").value = curNbStk;
 
     const curRegStk = $("regStockist").value;
@@ -155,7 +149,7 @@
     $("setFooter").value = s.payment_footer || "";
   }
 
-  // ---------- TAB 1: INTAKE (Company -> Stockist) ----------
+  // ---------- Intake ----------
   function renderSelectedThumbs() {
     const box = $("selectedThumbs");
     box.innerHTML = "";
@@ -163,7 +157,7 @@
       const url = URL.createObjectURL(file);
       const div = document.createElement("div");
       div.className = "thumb-item";
-      div.innerHTML = `<img src="${url}" alt="selected photo"><button type="button" title="Remove">&times;</button>`;
+      div.innerHTML = `<img src="${url}" alt="photo"><button type="button" title="Remove">&times;</button>`;
       div.querySelector("img").addEventListener("click", () => showLightbox(url));
       div.querySelector("button").addEventListener("click", () => {
         state.selectedFiles.splice(idx, 1);
@@ -234,8 +228,8 @@
     const btn = $("btnExtractAI");
     btn.disabled = true;
     const orig = btn.innerHTML;
-    btn.innerHTML = `<span class="spinner"></span> Reading ${state.selectedFiles.length} photo(s)...`;
-    $("extractStatus").textContent = "Compressing photos & extracting via Gemini Flash...";
+    btn.innerHTML = `<span class="spinner"></span> Extracting...`;
+    $("extractStatus").textContent = `Reading ${state.selectedFiles.length} photo(s)...`;
     try {
       const fd = new FormData();
       const compressed = await Promise.all(state.selectedFiles.map((f) => compressImage(f)));
@@ -244,8 +238,8 @@
       state.stagedImages = res.staged_images || [];
       state.reviewMode = "AI";
       openReviewForm(res.extracted, res.staged_images, res.duplicates || []);
-      $("extractStatus").textContent = `Extracted with ${res.extracted.ai_provider}/${res.extracted.ai_model}. Please review before saving.`;
-      toast("AI extraction ready — please verify!");
+      $("extractStatus").textContent = `Done (${res.extracted.ai_model}). Check items below.`;
+      toast("Ready to review");
     } catch (err) {
       $("extractStatus").textContent = "Error: " + err.message;
       toast(err.message, true);
@@ -275,16 +269,14 @@
       ai_provider: data.ai_provider || "", ai_model: data.ai_model || "",
       raw_ai_json: data.raw_ai_json || "", extra_fields: data.extra_fields || {},
     };
-    $("reviewModeBadge").textContent = state.reviewMode === "AI" ? `AI • ${data.ai_model || "Gemini"}` : "MANUAL";
+    $("reviewModeBadge").textContent = state.reviewMode === "AI" ? (data.ai_model || "AI") : "MANUAL";
     $("reviewModeBadge").className = `badge ${state.reviewMode === "AI" ? "badge-ai" : "badge-manual"}`;
 
     const imgCol = $("reviewImagesCol");
     if (stagedImages.length > 0) {
       $("reviewLayout").classList.add("split-review");
       imgCol.style.display = "block";
-      imgCol.innerHTML =
-        `<div class="muted" style="margin-bottom:6px">Tap any photo to zoom:</div>` +
-        stagedImages.map((img) => `<img src="${esc(img.preview_url)}" alt="source photo">`).join("");
+      imgCol.innerHTML = stagedImages.map((img) => `<img src="${esc(img.preview_url)}" alt="photo">`).join("");
       imgCol.querySelectorAll("img").forEach((el) => el.addEventListener("click", () => showLightbox(el.src)));
     } else {
       $("reviewLayout").classList.remove("split-review");
@@ -294,7 +286,7 @@
 
     const alerts = [];
     if (duplicates.length > 0) {
-      alerts.push(`<div class="banner banner-warn"><strong>Possible Duplicate Bill:</strong> Bill <b>${esc(duplicates[0].bill_no)}</b> from <b>${esc(duplicates[0].company_name)}</b> (${esc(duplicates[0].bill_date)}) was already saved as Doc #${duplicates[0].doc_id}.</div>`);
+      alerts.push(`<div class="banner banner-warn">Duplicate warning: Bill <b>${esc(duplicates[0].bill_no)}</b> from <b>${esc(duplicates[0].company_name)}</b> already exists (Doc #${duplicates[0].doc_id}).</div>`);
     }
     (data.review_flags || []).forEach((flag) => alerts.push(`<div class="banner banner-warn">${esc(flag)}</div>`));
     $("reviewAlerts").innerHTML = alerts.join("");
@@ -308,79 +300,115 @@
     $("rvNotes").value = data.notes || "";
 
     const extraEntries = Object.entries(data.extra_fields || {});
-    $("rvExtraFields").innerHTML = extraEntries.length
-      ? `<span class="muted">Captured extra bill fields:</span>` + extraEntries.map(([k, v]) => `<span class="kv-chip"><b>${esc(k)}:</b> ${esc(v)}</span>`).join("")
-      : "";
+    $("rvExtraFields").innerHTML = extraEntries.map(([k, v]) => `<span class="kv-chip"><b>${esc(k)}:</b> ${esc(v)}</span>`).join("");
 
-    const tbody = $("reviewItemsBody");
-    tbody.innerHTML = "";
-    (data.items && data.items.length ? data.items : [{}]).forEach((item) => addReviewRow(item));
+    const list = $("reviewItemsList");
+    list.innerHTML = "";
+    (data.items && data.items.length ? data.items : [{}]).forEach((item) => addReviewItemCard(item));
 
     $("reviewCard").style.display = "block";
     updateStepper(3);
     $("reviewCard").scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  function addReviewRow(item = {}) {
-    const tbody = $("reviewItemsBody");
-    const tr = document.createElement("tr");
+  function renumberCards(containerSelector) {
+    document.querySelectorAll(`${containerSelector} .item-card-num`).forEach((el, i) => {
+      el.textContent = `Item ${i + 1}`;
+    });
+  }
+
+  function addReviewItemCard(item = {}) {
+    const list = $("reviewItemsList");
+    const card = document.createElement("div");
+    card.className = "item-card";
     const conf = (item.confidence || "high").toLowerCase();
     const warns = (item.warnings || []).join(" | ");
-    tr.dataset.extra = JSON.stringify(item.extra_fields || {});
-    tr.dataset.hsn = item.hsn_code || "";
-    tr.dataset.pack = item.pack_size || "";
-    tr.dataset.mfg = item.manufacturer || "";
-    tr.innerHTML = `
-      <td><input class="item-input wide r-name" list="dlProducts" value="${esc(item.product_name || "")}" placeholder="Product name"></td>
-      <td><input class="item-input r-batch" value="${esc(item.batch_no || "")}" placeholder="Batch"></td>
-      <td><input class="item-input r-exp" value="${esc(item.expiry_date || "")}" placeholder="MM/YYYY"></td>
-      <td><input class="item-input narrow r-qty" type="number" step="0.01" value="${esc(item.qty ?? 1)}"></td>
-      <td><input class="item-input narrow r-free" type="number" step="0.01" value="${esc(item.free_qty ?? 0)}"></td>
-      <td><input class="item-input narrow r-buy" type="number" step="0.01" value="${esc(item.purchase_rate ?? 0)}"></td>
-      <td><input class="item-input narrow r-mrp" type="number" step="0.01" value="${esc(item.mrp ?? 0)}"></td>
-      <td><input class="item-input narrow r-sale" type="number" step="0.01" value="${esc(item.sale_rate ?? (item.mrp || item.purchase_rate || 0))}"></td>
-      <td><input class="item-input narrow r-disc" type="number" step="0.01" value="${esc(item.discount_pct ?? 0)}"></td>
-      <td><input class="item-input narrow r-gst" type="number" step="0.01" value="${esc(item.gst_pct ?? 0)}"></td>
-      <td><input class="item-input r-tot" type="number" step="0.01" value="${esc(item.line_total ?? 0)}"></td>
-      <td><span class="badge badge-${conf}">${esc(conf)}</span>${warns ? `<div class="small" style="color:#b45309;max-width:160px">${esc(warns)}</div>` : ""}</td>
-      <td><button type="button" class="btn btn-sm btn-danger r-del">&times;</button></td>
+    card.dataset.extra = JSON.stringify(item.extra_fields || {});
+    card.dataset.hsn = item.hsn_code || "";
+    card.dataset.pack = item.pack_size || "";
+    card.dataset.mfg = item.manufacturer || "";
+    card.innerHTML = `
+      <div class="item-card-head">
+        <div class="toolbar-group">
+          <strong class="item-card-num">Item</strong>
+          <span class="badge badge-${conf}">${esc(conf)}</span>
+        </div>
+        <button type="button" class="btn btn-sm btn-danger r-del">Remove</button>
+      </div>
+      ${warns ? `<div class="small" style="color:var(--amber);margin-bottom:8px">${esc(warns)}</div>` : ""}
+      <div class="item-card-grid">
+        <label class="field span-full">Product *
+          <input class="r-name" list="dlProducts" value="${esc(item.product_name || "")}" placeholder="Product name">
+        </label>
+        <label class="field">Batch
+          <input class="r-batch" value="${esc(item.batch_no || "")}" placeholder="Batch">
+        </label>
+        <label class="field">Expiry
+          <input class="r-exp" value="${esc(item.expiry_date || "")}" placeholder="MM/YYYY">
+        </label>
+        <label class="field">Qty *
+          <input class="r-qty" type="number" step="0.01" value="${esc(item.qty ?? 1)}">
+        </label>
+        <label class="field">Free
+          <input class="r-free" type="number" step="0.01" value="${esc(item.free_qty ?? 0)}">
+        </label>
+        <label class="field">Buy Rate
+          <input class="r-buy" type="number" step="0.01" value="${esc(item.purchase_rate ?? 0)}">
+        </label>
+        <label class="field">MRP
+          <input class="r-mrp" type="number" step="0.01" value="${esc(item.mrp ?? 0)}">
+        </label>
+        <label class="field">PTR
+          <input class="r-sale" type="number" step="0.01" value="${esc(item.sale_rate ?? (item.mrp || item.purchase_rate || 0))}">
+        </label>
+        <label class="field">Disc %
+          <input class="r-disc" type="number" step="0.01" value="${esc(item.discount_pct ?? 0)}">
+        </label>
+        <label class="field">GST %
+          <input class="r-gst" type="number" step="0.01" value="${esc(item.gst_pct ?? 0)}">
+        </label>
+        <label class="field">Line Total
+          <input class="r-tot" type="number" step="0.01" value="${esc(item.line_total ?? 0)}">
+        </label>
+      </div>
     `;
     const recalc = () => {
-      const q = Number(tr.querySelector(".r-qty").value || 0);
-      const r = Number(tr.querySelector(".r-buy").value || 0);
-      const d = Number(tr.querySelector(".r-disc").value || 0);
-      const g = Number(tr.querySelector(".r-gst").value || 0);
-      if (q > 0 && r > 0) tr.querySelector(".r-tot").value = (q * r * (1 - d / 100) * (1 + g / 100)).toFixed(2);
+      const q = Number(card.querySelector(".r-qty").value || 0);
+      const r = Number(card.querySelector(".r-buy").value || 0);
+      const d = Number(card.querySelector(".r-disc").value || 0);
+      const g = Number(card.querySelector(".r-gst").value || 0);
+      if (q > 0 && r > 0) card.querySelector(".r-tot").value = (q * r * (1 - d / 100) * (1 + g / 100)).toFixed(2);
     };
-    [".r-qty", ".r-buy", ".r-disc", ".r-gst"].forEach((sel) => tr.querySelector(sel).addEventListener("input", recalc));
-    tr.querySelector(".r-del").addEventListener("click", () => tr.remove());
-    tbody.appendChild(tr);
+    [".r-qty", ".r-buy", ".r-disc", ".r-gst"].forEach((sel) => card.querySelector(sel).addEventListener("input", recalc));
+    card.querySelector(".r-del").addEventListener("click", () => { card.remove(); renumberCards("#reviewItemsList"); });
+    list.appendChild(card);
+    renumberCards("#reviewItemsList");
   }
-  $("btnAddReviewRow").addEventListener("click", () => addReviewRow({ qty: 1 }));
+  $("btnAddReviewRow").addEventListener("click", () => addReviewItemCard({ qty: 1 }));
 
   $("btnCommitIntake").addEventListener("click", async () => {
     const stockist = $("rvStockist").value.trim();
-    if (!stockist) return toast("Stockist name is required.", true);
+    if (!stockist) return toast("Enter stockist name.", true);
     const items = [];
-    document.querySelectorAll("#reviewItemsBody tr").forEach((tr) => {
-      const name = tr.querySelector(".r-name").value.trim();
+    document.querySelectorAll("#reviewItemsList .item-card").forEach((card) => {
+      const name = card.querySelector(".r-name").value.trim();
       if (!name) return;
       items.push({
-        product_name: name, manufacturer: tr.dataset.mfg || "", hsn_code: tr.dataset.hsn || "", pack_size: tr.dataset.pack || "",
-        batch_no: tr.querySelector(".r-batch").value.trim(),
-        expiry_date: tr.querySelector(".r-exp").value.trim(),
-        qty: Number(tr.querySelector(".r-qty").value || 0),
-        free_qty: Number(tr.querySelector(".r-free").value || 0),
-        purchase_rate: Number(tr.querySelector(".r-buy").value || 0),
-        mrp: Number(tr.querySelector(".r-mrp").value || 0),
-        sale_rate: Number(tr.querySelector(".r-sale").value || 0),
-        discount_pct: Number(tr.querySelector(".r-disc").value || 0),
-        gst_pct: Number(tr.querySelector(".r-gst").value || 0),
-        line_total: Number(tr.querySelector(".r-tot").value || 0),
-        extra_fields: JSON.parse(tr.dataset.extra || "{}"),
+        product_name: name, manufacturer: card.dataset.mfg || "", hsn_code: card.dataset.hsn || "", pack_size: card.dataset.pack || "",
+        batch_no: card.querySelector(".r-batch").value.trim(),
+        expiry_date: card.querySelector(".r-exp").value.trim(),
+        qty: Number(card.querySelector(".r-qty").value || 0),
+        free_qty: Number(card.querySelector(".r-free").value || 0),
+        purchase_rate: Number(card.querySelector(".r-buy").value || 0),
+        mrp: Number(card.querySelector(".r-mrp").value || 0),
+        sale_rate: Number(card.querySelector(".r-sale").value || 0),
+        discount_pct: Number(card.querySelector(".r-disc").value || 0),
+        gst_pct: Number(card.querySelector(".r-gst").value || 0),
+        line_total: Number(card.querySelector(".r-tot").value || 0),
+        extra_fields: JSON.parse(card.dataset.extra || "{}"),
       });
     });
-    if (!items.length) return toast("Add at least one item row.", true);
+    if (!items.length) return toast("Add at least one item.", true);
 
     const btn = $("btnCommitIntake");
     btn.disabled = true;
@@ -405,7 +433,7 @@
           items,
         }),
       });
-      toast(`Saved Doc #${res.doc_id} (${res.lots_created} lot(s) added)`);
+      toast(`Saved Doc #${res.doc_id}`);
       $("reviewCard").style.display = "none";
       state.selectedFiles = [];
       state.stagedImages = [];
@@ -422,22 +450,29 @@
 
   async function loadIntakeHistory() {
     const docs = await api("/api/intake/documents");
-    $("intakeHistoryBody").innerHTML = docs.length
+    $("intakeHistoryList").innerHTML = docs.length
       ? docs.map((d) => `
-        <tr>
-          <td class="mono">#${d.doc_id}</td>
-          <td>${esc(d.bill_date || "-")}</td>
-          <td><strong>${esc(d.company_name || "—")}</strong> &rarr; ${esc(d.stockist_name)}</td>
-          <td class="mono">${esc(d.bill_no || "-")}</td>
-          <td><span class="badge badge-${d.entry_mode.toLowerCase()}">${esc(d.entry_mode)}</span></td>
-          <td class="num">${d.item_count}</td>
-          <td class="num">${d.image_count}</td>
-          <td class="num">${money(d.grand_total)}</td>
-          <td><button class="btn btn-sm" data-doc="${d.doc_id}">View</button></td>
-        </tr>`).join("")
-      : `<tr><td colspan="9"><div class="empty-state"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg><h4>No intake documents yet</h4><p>Upload a bill photo or click Add Manually to add your first stock batch.</p></div></td></tr>`;
+        <div class="record-card">
+          <div class="record-card-top">
+            <div>
+              <div class="record-card-title">${esc(d.company_name || "—")} &rarr; ${esc(d.stockist_name)}</div>
+              <div class="small muted mono">#${d.doc_id} &bull; ${esc(d.bill_no || "No bill #")}</div>
+            </div>
+            <span class="badge badge-${d.entry_mode.toLowerCase()}">${esc(d.entry_mode)}</span>
+          </div>
+          <div class="record-card-meta">
+            <div class="rc-kv"><small>Date</small><span>${esc(d.bill_date || "-")}</span></div>
+            <div class="rc-kv"><small>Items</small><span>${d.item_count}</span></div>
+            <div class="rc-kv"><small>Photos</small><span>${d.image_count}</span></div>
+            <div class="rc-kv"><small>Total</small><strong>${money(d.grand_total)}</strong></div>
+          </div>
+          <div class="record-card-actions">
+            <button class="btn btn-sm" data-doc="${d.doc_id}">View</button>
+          </div>
+        </div>`).join("")
+      : `<div class="empty-state"><h4>No intake yet</h4><p>Upload a bill photo or add manually.</p></div>`;
 
-    $("intakeHistoryBody").querySelectorAll("[data-doc]").forEach((btn) =>
+    $("intakeHistoryList").querySelectorAll("[data-doc]").forEach((btn) =>
       btn.addEventListener("click", () => openDocModal(btn.dataset.doc))
     );
   }
@@ -446,24 +481,32 @@
   async function openDocModal(docId) {
     const d = await api(`/api/intake/documents/${docId}`);
     const extraChips = Object.entries(d.extra_fields || {}).map(([k, v]) => `<span class="kv-chip"><b>${esc(k)}:</b> ${esc(v)}</span>`).join("");
-    const imgs = (d.images || []).map((im) => `<img src="/api/uploads/${esc(im.stored_rel_path)}" style="width:130px;height:130px;object-fit:cover;border-radius:10px;border:1px solid #cbd5e1;cursor:zoom-in" onclick="window.__lightbox(this.src)">`).join("");
-    const rows = (d.items || []).map((it) => `<tr><td>${esc(it.product_name_raw)}</td><td class="mono">${esc(it.batch_no || "-")}</td><td>${esc(it.expiry_norm || it.expiry_raw || "-")}</td><td class="num">${fmtQty(it.qty)} (+${fmtQty(it.free_qty)})</td><td class="num">${money(it.purchase_rate)}</td><td class="num">${money(it.mrp)}</td><td class="num">${money(it.line_total)}</td></tr>`).join("");
-    openModal(`Intake Doc #${d.doc_id} — ${d.bill_no || d.document_type}`, `
+    const imgs = (d.images || []).map((im) => `<img src="/api/uploads/${esc(im.stored_rel_path)}" style="width:110px;height:110px;object-fit:cover;border-radius:10px;border:1px solid #cbd5e1;cursor:zoom-in" onclick="window.__lightbox(this.src)">`).join("");
+    const rows = (d.items || []).map((it) => `<tr>
+      <td data-label="Product">${esc(it.product_name_raw)}</td>
+      <td data-label="Batch" class="mono">${esc(it.batch_no || "-")}</td>
+      <td data-label="Expiry">${esc(it.expiry_norm || it.expiry_raw || "-")}</td>
+      <td data-label="Qty" class="num">${fmtQty(it.qty)} (+${fmtQty(it.free_qty)})</td>
+      <td data-label="Buy Rate" class="num">${money(it.purchase_rate)}</td>
+      <td data-label="MRP" class="num">${money(it.mrp)}</td>
+      <td data-label="Total" class="num">${money(it.line_total)}</td>
+    </tr>`).join("");
+    openModal(`Doc #${d.doc_id} — ${d.bill_no || d.document_type}`, `
       <div class="grid grid-3" style="margin-bottom:10px">
-        <div><small class="muted">Company</small><div><strong>${esc(d.company_name || "-")}</strong></div></div>
-        <div><small class="muted">Stockist</small><div><strong>${esc(d.stockist_name)}</strong></div></div>
-        <div><small class="muted">Date / Entry</small><div>${esc(d.bill_date || "-")} &bull; <span class="badge badge-${d.entry_mode.toLowerCase()}">${esc(d.entry_mode)}</span></div></div>
+        <div class="rc-kv"><small>Company</small><strong>${esc(d.company_name || "-")}</strong></div>
+        <div class="rc-kv"><small>Stockist</small><strong>${esc(d.stockist_name)}</strong></div>
+        <div class="rc-kv"><small>Date</small><span>${esc(d.bill_date || "-")}</span></div>
       </div>
       ${extraChips ? `<div class="kv-list" style="margin-bottom:10px">${extraChips}</div>` : ""}
       ${imgs ? `<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px">${imgs}</div>` : ""}
-      <div class="tbl-wrap"><table>
-        <thead><tr><th>Product</th><th>Batch</th><th>Expiry</th><th class="num">Qty (+Free)</th><th class="num">Buy Rate</th><th class="num">MRP</th><th class="num">Total</th></tr></thead>
+      <table class="m-tbl">
+        <thead><tr><th>Product</th><th>Batch</th><th>Expiry</th><th class="num">Qty</th><th class="num">Buy</th><th class="num">MRP</th><th class="num">Total</th></tr></thead>
         <tbody>${rows}</tbody>
-      </table></div>
+      </table>
     `);
   }
 
-  // ---------- TAB 2: STOCK ----------
+  // ---------- Stock ----------
   let stockTimer = null;
   $("stockSearch").addEventListener("input", () => { clearTimeout(stockTimer); stockTimer = setTimeout(loadInventory, 200); });
   $("stockStockistFilter").addEventListener("change", loadInventory);
@@ -482,18 +525,17 @@
     const totalVal = groups.reduce((s, g) => s + Number(g.total_stock_value || 0), 0);
     $("stockStats").innerHTML = `
       <div class="stat-card"><small>Products</small><strong>${groups.length}</strong></div>
-      <div class="stat-card"><small>Distinct Lots (Price/Exp)</small><strong>${totalLots}</strong></div>
-      <div class="stat-card"><small>Total Units Available</small><strong>${fmtQty(totalUnits)}</strong></div>
-      <div class="stat-card"><small>Stock Value (Buy Rate)</small><strong>${money(totalVal)}</strong></div>
+      <div class="stat-card"><small>Lots</small><strong>${totalLots}</strong></div>
+      <div class="stat-card"><small>Units</small><strong>${fmtQty(totalUnits)}</strong></div>
+      <div class="stat-card"><small>Value</small><strong>${money(totalVal)}</strong></div>
     `;
 
     const list = $("inventoryList");
     if (!groups.length) {
       list.innerHTML = `<div class="empty-state">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
-        <h4>No matching stock found</h4>
-        <p>Add stock from the Intake tab or clear your search filters.</p>
-        <button class="btn btn-primary btn-sm" id="btnGoIntakeEmpty">Go to Stock Intake</button>
+        <h4>No stock found</h4>
+        <p>Add stock in Intake or clear filters.</p>
+        <button class="btn btn-primary btn-sm" id="btnGoIntakeEmpty">Go to Intake</button>
       </div>`;
       $("btnGoIntakeEmpty")?.addEventListener("click", () => switchTab("intake"));
       return;
@@ -509,50 +551,33 @@
             <span class="chev" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg></span>
             <div>
               <h3>${esc(g.canonical_name)}</h3>
-              <span class="muted">${esc(g.manufacturer || "")}${g.pack_size ? " &bull; " + esc(g.pack_size) : ""}${g.hsn_code ? " &bull; HSN " + esc(g.hsn_code) : ""}</span>
+              ${(g.manufacturer || g.pack_size || g.hsn_code) ? `<span class="muted">${esc([g.manufacturer, g.pack_size, g.hsn_code ? "HSN " + g.hsn_code : ""].filter(Boolean).join(" • "))}</span>` : ""}
             </div>
           </div>
           <div class="toolbar-group">
-            ${hasExpired ? `<span class="badge badge-expired">Has Expired</span>` : (hasNear ? `<span class="badge badge-near_expiry">Near Expiry</span>` : "")}
+            ${hasExpired ? `<span class="badge badge-expired">Expired</span>` : (hasNear ? `<span class="badge badge-near_expiry">Near Exp</span>` : "")}
             <span class="badge badge-unknown">${g.variant_count} lot${g.variant_count === 1 ? "" : "s"}</span>
-            <span class="badge badge-teal">Total: ${fmtQty(g.total_available_qty)}</span>
+            <span class="badge badge-teal">Qty: ${fmtQty(g.total_available_qty)}</span>
           </div>
         </div>
         <div class="product-group-body">
-          <div class="tbl-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Stockist</th>
-                  <th>Batch</th>
-                  <th>Expiry</th>
-                  <th class="num">Buy Rate</th>
-                  <th class="num">MRP</th>
-                  <th class="num">PTR</th>
-                  <th class="num">Avail Qty</th>
-                  <th>Origin (Company / Bill)</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${g.lots.map((l) => `
-                  <tr>
-                    <td>${esc(l.stockist_name)}</td>
-                    <td><span class="mono"><strong>${esc(l.batch_no || "-")}</strong></span></td>
-                    <td>${esc(l.expiry_norm || l.expiry_raw || "-")} <span class="badge badge-${l.expiry_status.toLowerCase()}">${esc(l.expiry_status.replace("_", " "))}</span></td>
-                    <td class="num">${money(l.purchase_rate)}</td>
-                    <td class="num">${money(l.mrp)}</td>
-                    <td class="num">${money(l.sale_rate)}</td>
-                    <td class="num"><strong>${fmtQty(l.available_qty)}</strong></td>
-                    <td class="small muted">${esc(l.company_name || "-")} &bull; ${esc(l.source_bill_no || "Doc#" + l.source_doc_id)}${l.image_count ? " &#128247;" : ""}</td>
-                    <td style="white-space:nowrap">
-                      <button class="btn btn-sm btn-soft" data-trace="${l.lot_id}">Trace</button>
-                      <button class="btn btn-sm" data-adjust="${l.lot_id}" data-name="${esc(g.canonical_name)}" data-avail="${l.available_qty}" title="Adjust quantity">&plusmn;</button>
-                    </td>
-                  </tr>`).join("")}
-              </tbody>
-            </table>
-          </div>
+          ${g.lots.map((l) => `
+            <div class="lot-card">
+              <div class="record-card-meta">
+                <div class="rc-kv"><small>Stockist</small><span>${esc(l.stockist_name)}</span></div>
+                <div class="rc-kv"><small>Batch</small><span class="mono"><strong>${esc(l.batch_no || "-")}</strong></span></div>
+                <div class="rc-kv"><small>Expiry</small><span>${esc(l.expiry_norm || l.expiry_raw || "-")} <span class="badge badge-${l.expiry_status.toLowerCase()}">${esc(l.expiry_status.replace("_", " "))}</span></span></div>
+                <div class="rc-kv"><small>Available</small><strong>${fmtQty(l.available_qty)}</strong></div>
+                <div class="rc-kv"><small>Buy Rate</small><span>${money(l.purchase_rate)}</span></div>
+                <div class="rc-kv"><small>MRP</small><span>${money(l.mrp)}</span></div>
+                <div class="rc-kv"><small>PTR</small><span>${money(l.sale_rate)}</span></div>
+                <div class="rc-kv"><small>Origin</small><span class="small muted">${esc(l.company_name || "-")} / ${esc(l.source_bill_no || "Doc#" + l.source_doc_id)}</span></div>
+              </div>
+              <div class="record-card-actions">
+                <button class="btn btn-sm btn-soft" data-trace="${l.lot_id}">Trace</button>
+                <button class="btn btn-sm" data-adjust="${l.lot_id}" data-name="${esc(g.canonical_name)}" data-avail="${l.available_qty}">Adjust Qty</button>
+              </div>
+            </div>`).join("")}
         </div>
       </div>`;
     }).join("");
@@ -569,53 +594,63 @@
   async function openTraceModal(lotId) {
     const t = await api(`/api/lots/${lotId}/trace`);
     const { lot, origin_document: doc, forward_sales: sales, movements } = t;
-    const imgs = (doc.images || []).map((im) => `<img src="/api/uploads/${esc(im.stored_rel_path)}" style="width:120px;height:120px;object-fit:cover;border-radius:10px;border:1px solid #cbd5e1;cursor:zoom-in" onclick="window.__lightbox(this.src)">`).join("");
+    const imgs = (doc.images || []).map((im) => `<img src="/api/uploads/${esc(im.stored_rel_path)}" style="width:110px;height:110px;object-fit:cover;border-radius:10px;border:1px solid #cbd5e1;cursor:zoom-in" onclick="window.__lightbox(this.src)">`).join("");
     const extras = Object.entries({ ...(doc.extra_fields || {}), ...(lot.extra_fields || {}) })
       .map(([k, v]) => `<span class="kv-chip"><b>${esc(k)}:</b> ${esc(v)}</span>`).join("");
 
-    openModal(`Lot #${lot.lot_id} Traceability — ${lot.product_name}`, `
+    openModal(`Lot #${lot.lot_id} — ${lot.product_name}`, `
       <div class="banner banner-info">
-        <strong>Batch:</strong> ${esc(lot.batch_no || "-")} &bull;
-        <strong>Expiry:</strong> ${esc(lot.expiry_norm || lot.expiry_raw || "-")} &bull;
-        <strong>Buy:</strong> ${money(lot.purchase_rate)} &bull;
-        <strong>MRP:</strong> ${money(lot.mrp)} &bull;
-        <strong>Available:</strong> ${fmtQty(lot.available_qty)} / ${fmtQty(lot.initial_qty + lot.free_qty)}
+        Batch: ${esc(lot.batch_no || "-")} &bull; Exp: ${esc(lot.expiry_norm || lot.expiry_raw || "-")} &bull; Buy: ${money(lot.purchase_rate)} &bull; MRP: ${money(lot.mrp)} &bull; Avail: ${fmtQty(lot.available_qty)} / ${fmtQty(lot.initial_qty + lot.free_qty)}
       </div>
-      <h3>Backward Origin (Company &rarr; Stockist)</h3>
+      <h3>Origin</h3>
       <div class="grid grid-3" style="margin-bottom:8px">
-        <div><small class="muted">Company</small><div><strong>${esc(doc.company_name || "-")}</strong></div></div>
-        <div><small class="muted">Stockist</small><div><strong>${esc(doc.stockist_name)}</strong></div></div>
-        <div><small class="muted">Bill No. / Date</small><div>${esc(doc.bill_no || "Doc#" + doc.doc_id)} (${esc(doc.bill_date || "-")})</div></div>
-        <div><small class="muted">Entry Mode</small><div><span class="badge badge-${doc.entry_mode.toLowerCase()}">${esc(doc.entry_mode)}</span> ${esc(doc.ai_model || "")}</div></div>
-        <div><small class="muted">Document Type</small><div>${esc(doc.document_type)}</div></div>
-        <div><small class="muted">Bill Total</small><div>${money(doc.grand_total)}</div></div>
+        <div class="rc-kv"><small>Company</small><strong>${esc(doc.company_name || "-")}</strong></div>
+        <div class="rc-kv"><small>Stockist</small><strong>${esc(doc.stockist_name)}</strong></div>
+        <div class="rc-kv"><small>Bill / Date</small><span>${esc(doc.bill_no || "Doc#" + doc.doc_id)} (${esc(doc.bill_date || "-")})</span></div>
+        <div class="rc-kv"><small>Entry</small><span>${esc(doc.entry_mode)} ${esc(doc.ai_model || "")}</span></div>
+        <div class="rc-kv"><small>Type</small><span>${esc(doc.document_type)}</span></div>
+        <div class="rc-kv"><small>Total</small><span>${money(doc.grand_total)}</span></div>
       </div>
       ${extras ? `<div class="kv-list" style="margin-bottom:10px">${extras}</div>` : ""}
-      ${imgs ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">${imgs}</div>` : `<div class="muted" style="margin-bottom:12px">No photos attached (manual entry).</div>`}
+      ${imgs ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">${imgs}</div>` : ""}
 
-      <h3>Forward Sales (Stockist &rarr; Party)</h3>
-      ${sales.length ? `<div class="tbl-wrap"><table>
-        <thead><tr><th>Estimated Bill</th><th>Date</th><th>Party</th><th class="num">Qty</th><th class="num">Bonus%</th><th class="num">MRP</th><th class="num">PTR</th><th>Status</th></tr></thead>
-        <tbody>${sales.map((s) => `<tr><td class="mono">${esc(s.bill_number)}</td><td>${esc(s.bill_date)}</td><td>${esc(s.party_name)}</td><td class="num">${fmtQty(s.qty)}</td><td class="num">${s.bonus_pct || 0}%</td><td class="num">${money(s.mrp_snapshot)}</td><td class="num">${money(s.ptr)}</td><td><span class="badge badge-${s.payment_status.toLowerCase()}">${esc(s.payment_status)}</span></td></tr>`).join("")}</tbody>
-      </table></div>` : `<div class="muted">Not sold yet.</div>`}
+      <h3>Sales</h3>
+      ${sales.length ? `<table class="m-tbl">
+        <thead><tr><th>Bill</th><th>Date</th><th>Party</th><th class="num">Qty</th><th class="num">Bonus%</th><th class="num">MRP</th><th class="num">PTR</th><th>Status</th></tr></thead>
+        <tbody>${sales.map((s) => `<tr>
+          <td data-label="Bill" class="mono">${esc(s.bill_number)}</td>
+          <td data-label="Date">${esc(s.bill_date)}</td>
+          <td data-label="Party">${esc(s.party_name)}</td>
+          <td data-label="Qty" class="num">${fmtQty(s.qty)}</td>
+          <td data-label="Bonus%" class="num">${s.bonus_pct || 0}%</td>
+          <td data-label="MRP" class="num">${money(s.mrp_snapshot)}</td>
+          <td data-label="PTR" class="num">${money(s.ptr)}</td>
+          <td data-label="Status"><span class="badge badge-${s.payment_status.toLowerCase()}">${esc(s.payment_status)}</span></td>
+        </tr>`).join("")}</tbody>
+      </table>` : `<div class="muted">Not sold yet.</div>`}
 
-      <h3 style="margin-top:14px">Full Ledger Movements</h3>
-      <div class="tbl-wrap"><table>
-        <thead><tr><th>Time</th><th>Type</th><th class="num">Qty Delta</th><th>Reason</th></tr></thead>
-        <tbody>${movements.map((m) => `<tr><td class="small">${esc(m.created_at.slice(0, 16).replace("T", " "))}</td><td>${esc(m.movement_type)}</td><td class="num"><strong>${m.qty_delta > 0 ? "+" : ""}${fmtQty(m.qty_delta)}</strong></td><td>${esc(m.reason)}</td></tr>`).join("")}</tbody>
-      </table></div>
+      <h3 style="margin-top:14px">Movements</h3>
+      <table class="m-tbl">
+        <thead><tr><th>Time</th><th>Type</th><th class="num">Qty</th><th>Reason</th></tr></thead>
+        <tbody>${movements.map((m) => `<tr>
+          <td data-label="Time" class="small">${esc(m.created_at.slice(0, 16).replace("T", " "))}</td>
+          <td data-label="Type">${esc(m.movement_type)}</td>
+          <td data-label="Qty" class="num"><strong>${m.qty_delta > 0 ? "+" : ""}${fmtQty(m.qty_delta)}</strong></td>
+          <td data-label="Reason">${esc(m.reason)}</td>
+        </tr>`).join("")}</tbody>
+      </table>
     `);
   }
 
   function openAdjustModal(lotId, name, avail) {
-    openModal(`Adjust Stock — ${name} (Lot #${lotId})`, `
-      <p class="muted">Current available: <strong>${fmtQty(avail)}</strong>. Use positive to add or negative to subtract (e.g. <code>-2</code>).</p>
+    openModal(`Adjust — ${name}`, `
+      <p class="muted">Available: <strong>${fmtQty(avail)}</strong></p>
       <div class="grid grid-2">
-        <label class="field">Qty Change (+/-)<input id="adjDelta" type="number" step="0.01" placeholder="e.g. -1 or +5"></label>
-        <label class="field">Reason (Required)<input id="adjReason" placeholder="Damaged / recount / sample"></label>
+        <label class="field">Qty Change (+/-)<input id="adjDelta" type="number" step="0.01" placeholder="-1 or +5"></label>
+        <label class="field">Reason *<input id="adjReason" placeholder="Damaged / recount"></label>
       </div>
       <div style="display:flex;justify-content:flex-end;margin-top:12px">
-        <button class="btn btn-primary" id="btnDoAdjust">Record Adjustment</button>
+        <button class="btn btn-primary" id="btnDoAdjust">Save</button>
       </div>
     `);
     $("btnDoAdjust").addEventListener("click", async () => {
@@ -624,7 +659,7 @@
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ qty_delta: Number($("adjDelta").value), reason: $("adjReason").value }),
         });
-        toast("Stock adjustment recorded.");
+        toast("Stock updated");
         closeModal();
         loadInventory();
       } catch (err) { toast(err.message, true); }
@@ -643,15 +678,15 @@
       const blob = await (await fetch(snapshotUrl("html"))).blob();
       const file = new File([blob], `inventory_snapshot_${todayISO()}.html`, { type: "text/html" });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ title: "Inventory Snapshot", text: "Current live stock snapshot", files: [file] });
+        await navigator.share({ title: "Stock Snapshot", files: [file] });
       } else {
         window.location = snapshotUrl("html");
-        toast("Snapshot downloaded — attach the HTML file in WhatsApp.");
+        toast("Snapshot downloaded");
       }
-    } catch (err) { if (err.name !== "AbortError") toast("Share failed: " + err.message, true); }
+    } catch (err) { if (err.name !== "AbortError") toast(err.message, true); }
   });
 
-  // ---------- TAB 3: NEW BILL (Stockist -> Party, Bonus%, MRP, PTR) ----------
+  // ---------- New Bill & Edit Bill ----------
   function prepareNewBillTab() {
     if (!$("nbDate").value) $("nbDate").value = todayISO();
     if ($("nbStockist").value) loadStockistLots($("nbStockist").value);
@@ -660,75 +695,100 @@
 
   async function loadStockistLots(stockistId) {
     state.stockistLots = [];
-    $("nbItemsBody").innerHTML = "";
+    $("nbItemsList").innerHTML = "";
     $("btnAddBillLine").disabled = !stockistId;
     recalcBillTotals();
     if (!stockistId) return;
     const groups = await api(`/api/inventory?stockist_id=${stockistId}`);
     groups.forEach((g) => g.lots.forEach((l) => state.stockistLots.push({ ...l, product_name: g.canonical_name })));
     if (state.stockistLots.length) addBillLine();
-    else toast("No available stock for this stockist.", true);
+    else toast("No stock for this stockist.", true);
   }
 
   function buildLotOptionsHtml(lots, selectedLotId = null) {
     return lots.map((l) => `<option value="${l.lot_id}" ${Number(l.lot_id) === Number(selectedLotId) ? "selected" : ""} data-mrp="${l.mrp}" data-ptr="${l.sale_rate}" data-gst="${l.gst_pct}" data-max="${l.available_qty}">
-      ${esc(l.product_name)} | B:${esc(l.batch_no || "-")} | Exp:${esc(l.expiry_norm || "-")} | Avail:${fmtQty(l.available_qty)}
+      ${esc(l.product_name)} | B:${esc(l.batch_no || "-")} | Exp:${esc(l.expiry_norm || "-")} | Qty:${fmtQty(l.available_qty)}
     </option>`).join("");
   }
 
-  function appendBillRow(tbody, lots, recalcFn, preset = null) {
-    const tr = document.createElement("tr");
-    tr.innerHTML = `
-      <td><select class="b-lot" style="min-width:230px">${buildLotOptionsHtml(lots, preset?.lot_id)}</select></td>
-      <td><input class="item-input narrow b-qty" type="number" step="0.01" min="0.01" value="${esc(preset?.qty ?? 1)}"></td>
-      <td><input class="item-input narrow b-bon" type="number" step="0.01" min="0" max="100" value="${esc(preset?.bonus_pct ?? 0)}" placeholder="0"></td>
-      <td><input class="item-input narrow b-mrp" type="number" step="0.01" min="0" value="${esc(preset?.mrp_snapshot ?? 0)}"></td>
-      <td><input class="item-input narrow b-ptr" type="number" step="0.01" min="0" value="${esc(preset?.ptr ?? 0)}"></td>
-      <td><input class="item-input narrow b-disc" type="number" step="0.01" min="0" max="100" value="${esc(preset?.discount_pct ?? 0)}"></td>
-      <td><input class="item-input narrow b-gst" type="number" step="0.01" min="0" value="${esc(preset?.gst_pct ?? 0)}"></td>
-      <td class="num b-amt">0.00</td>
-      <td><button type="button" class="btn btn-sm btn-danger b-del">&times;</button></td>
+  function appendBillItemCard(containerId, lots, recalcFn, preset = null) {
+    const container = $(containerId);
+    const card = document.createElement("div");
+    card.className = "item-card";
+    card.innerHTML = `
+      <div class="item-card-head">
+        <strong class="item-card-num">Item</strong>
+        <button type="button" class="btn btn-sm btn-danger b-del">Remove</button>
+      </div>
+      <div class="item-card-grid">
+        <label class="field span-full">Product / Lot
+          <select class="b-lot">${buildLotOptionsHtml(lots, preset?.lot_id)}</select>
+        </label>
+        <label class="field">Qty
+          <input class="b-qty" type="number" step="0.01" min="0.01" value="${esc(preset?.qty ?? 1)}">
+        </label>
+        <label class="field">Bonus %
+          <input class="b-bon" type="number" step="0.01" min="0" max="100" value="${esc(preset?.bonus_pct ?? 0)}" placeholder="0">
+        </label>
+        <label class="field">MRP (&#8377;)
+          <input class="b-mrp" type="number" step="0.01" min="0" value="${esc(preset?.mrp_snapshot ?? 0)}">
+        </label>
+        <label class="field">PTR (&#8377;)
+          <input class="b-ptr" type="number" step="0.01" min="0" value="${esc(preset?.ptr ?? 0)}">
+        </label>
+        <label class="field">Disc %
+          <input class="b-disc" type="number" step="0.01" min="0" max="100" value="${esc(preset?.discount_pct ?? 0)}">
+        </label>
+        <label class="field">GST %
+          <input class="b-gst" type="number" step="0.01" min="0" value="${esc(preset?.gst_pct ?? 0)}">
+        </label>
+      </div>
+      <div class="item-card-foot">
+        <span class="muted">Amount</span>
+        <strong class="num b-amt">&#8377;0.00</strong>
+      </div>
     `;
     const syncDefaults = () => {
-      const opt = tr.querySelector(".b-lot").selectedOptions[0];
+      const opt = card.querySelector(".b-lot").selectedOptions[0];
       if (!opt) return;
-      tr.querySelector(".b-mrp").value = opt.dataset.mrp || 0;
-      tr.querySelector(".b-ptr").value = opt.dataset.ptr || 0;
-      tr.querySelector(".b-gst").value = opt.dataset.gst || 0;
+      card.querySelector(".b-mrp").value = opt.dataset.mrp || 0;
+      card.querySelector(".b-ptr").value = opt.dataset.ptr || 0;
+      card.querySelector(".b-gst").value = opt.dataset.gst || 0;
       recalcFn();
     };
-    tr.querySelector(".b-lot").addEventListener("change", syncDefaults);
-    [".b-qty", ".b-bon", ".b-mrp", ".b-ptr", ".b-disc", ".b-gst"].forEach((sel) => tr.querySelector(sel).addEventListener("input", recalcFn));
-    tr.querySelector(".b-del").addEventListener("click", () => { tr.remove(); recalcFn(); });
-    tbody.appendChild(tr);
+    card.querySelector(".b-lot").addEventListener("change", syncDefaults);
+    [".b-qty", ".b-bon", ".b-mrp", ".b-ptr", ".b-disc", ".b-gst"].forEach((sel) => card.querySelector(sel).addEventListener("input", recalcFn));
+    card.querySelector(".b-del").addEventListener("click", () => { card.remove(); renumberCards(`#${containerId}`); recalcFn(); });
+    container.appendChild(card);
+    renumberCards(`#${containerId}`);
     if (!preset) syncDefaults();
     else recalcFn();
   }
 
   function addBillLine() {
-    if (!state.stockistLots.length) return toast("Selected stockist has no available stock.", true);
-    appendBillRow($("nbItemsBody"), state.stockistLots, recalcBillTotals);
+    if (!state.stockistLots.length) return toast("No available stock.", true);
+    appendBillItemCard("nbItemsList", state.stockistLots, recalcBillTotals);
   }
   $("btnAddBillLine").addEventListener("click", addBillLine);
 
-  function computeTableTotals(tbodySelector) {
+  function computeItemsTotals(containerSelector) {
     let sub = 0, bon = 0, disc = 0, tax = 0;
-    document.querySelectorAll(`${tbodySelector} tr`).forEach((tr) => {
+    document.querySelectorAll(`${containerSelector} .item-card`).forEach((card) => {
       const c = calcLine(
-        Number(tr.querySelector(".b-qty").value || 0),
-        Number(tr.querySelector(".b-ptr").value || 0),
-        Number(tr.querySelector(".b-bon").value || 0),
-        Number(tr.querySelector(".b-disc").value || 0),
-        Number(tr.querySelector(".b-gst").value || 0)
+        Number(card.querySelector(".b-qty").value || 0),
+        Number(card.querySelector(".b-ptr").value || 0),
+        Number(card.querySelector(".b-bon").value || 0),
+        Number(card.querySelector(".b-disc").value || 0),
+        Number(card.querySelector(".b-gst").value || 0)
       );
-      tr.querySelector(".b-amt").textContent = c.total.toFixed(2);
+      card.querySelector(".b-amt").textContent = money(c.total);
       sub += c.gross; bon += c.bonusAmt; disc += c.discAmt; tax += c.taxAmt;
     });
     return { sub, bon, disc, tax, net: sub - bon - disc + tax };
   }
 
   function recalcBillTotals() {
-    const t = computeTableTotals("#nbItemsBody");
+    const t = computeItemsTotals("#nbItemsList");
     $("nbSubtotal").textContent = money(t.sub);
     $("nbBonus").textContent = "- " + money(t.bon);
     $("nbDiscount").textContent = "- " + money(t.disc);
@@ -736,17 +796,17 @@
     $("nbNet").textContent = money(t.net);
   }
 
-  function readBillRows(tbodySelector) {
+  function readBillItems(containerSelector) {
     const items = [];
-    document.querySelectorAll(`${tbodySelector} tr`).forEach((tr) => {
+    document.querySelectorAll(`${containerSelector} .item-card`).forEach((card) => {
       items.push({
-        lot_id: Number(tr.querySelector(".b-lot").value),
-        qty: Number(tr.querySelector(".b-qty").value || 0),
-        bonus_pct: Number(tr.querySelector(".b-bon").value || 0),
-        mrp: Number(tr.querySelector(".b-mrp").value || 0),
-        ptr: Number(tr.querySelector(".b-ptr").value || 0),
-        discount_pct: Number(tr.querySelector(".b-disc").value || 0),
-        gst_pct: Number(tr.querySelector(".b-gst").value || 0),
+        lot_id: Number(card.querySelector(".b-lot").value),
+        qty: Number(card.querySelector(".b-qty").value || 0),
+        bonus_pct: Number(card.querySelector(".b-bon").value || 0),
+        mrp: Number(card.querySelector(".b-mrp").value || 0),
+        ptr: Number(card.querySelector(".b-ptr").value || 0),
+        discount_pct: Number(card.querySelector(".b-disc").value || 0),
+        gst_pct: Number(card.querySelector(".b-gst").value || 0),
       });
     });
     return items;
@@ -755,9 +815,9 @@
   $("btnCreateBill").addEventListener("click", async () => {
     const stockistId = Number($("nbStockist").value || 0);
     const partyName = $("nbParty").value.trim();
-    if (!stockistId) return toast("Select a Stockist first.", true);
-    if (!partyName) return toast("Enter Party name.", true);
-    const items = readBillRows("#nbItemsBody");
+    if (!stockistId) return toast("Select a stockist.", true);
+    if (!partyName) return toast("Enter party name.", true);
+    const items = readBillItems("#nbItemsList");
     if (!items.length) return toast("Add at least one item.", true);
 
     const btn = $("btnCreateBill");
@@ -778,7 +838,7 @@
           items,
         }),
       });
-      toast(`Generated ${bill.bill_number} (ESTIMATED BILL)`);
+      toast(`Created ${bill.bill_number}`);
       $("nbParty").value = ""; $("nbClinic").value = ""; $("nbPhone").value = "";
       $("nbPaid").value = "0"; $("nbNotes").value = "";
       await Promise.all([loadMeta(), loadStockistLots(stockistId), loadHomeKpis()]);
@@ -792,12 +852,12 @@
 
   async function shareBillWhatsApp(bill) {
     const pdfUrl = `/api/sales/${bill.bill_id}/pdf`;
-    const msg = `ESTIMATED BILL\nBill No: ${bill.bill_number}\nDate: ${bill.bill_date}\nStockist: ${bill.stockist_name}\nParty: ${bill.party_name}\nNet Payable: ${money(bill.net_total)}\nPaid: ${money(bill.amount_paid)}\nBalance Due: ${money(bill.balance_due)}\nStatus: ${bill.payment_status}`;
+    const msg = `ESTIMATED BILL\nBill No: ${bill.bill_number}\nDate: ${bill.bill_date}\nStockist: ${bill.stockist_name}\nParty: ${bill.party_name}\nTotal: ${money(bill.net_total)}\nPaid: ${money(bill.amount_paid)}\nDue: ${money(bill.balance_due)}\nStatus: ${bill.payment_status}`;
     try {
       const blob = await (await fetch(pdfUrl)).blob();
       const file = new File([blob], `${bill.bill_number}_ESTIMATED_BILL.pdf`, { type: "application/pdf" });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ title: `ESTIMATED BILL ${bill.bill_number}`, text: msg, files: [file] });
+        await navigator.share({ title: bill.bill_number, text: msg, files: [file] });
         return;
       }
     } catch (err) { if (err.name === "AbortError") return; }
@@ -807,101 +867,102 @@
     a.click();
     const digits = (bill.party_phone || "").replace(/\D/g, "");
     window.open(digits ? `https://wa.me/${digits}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank", "noopener");
-    toast("PDF downloaded & WhatsApp opened — attach the PDF!");
+    toast("PDF downloaded — attach in WhatsApp");
   }
 
-  // ---------- BILL MODAL: VIEW + PAYMENT LEDGER + MODIFICATION LOG + EDIT ----------
+  // ---------- Bill Modal ----------
   function openBillModal(bill) {
     const revNo = Number(bill.revision_no || 1);
-    const rows = (bill.items || []).map((it) => `
-      <tr>
-        <td>${esc(it.product_name_snapshot)}<div class="small muted">Origin: ${esc(it.source_company_name || "-")} / ${esc(it.source_bill_no || "Doc#" + it.source_doc_id)}</div></td>
-        <td class="mono">${esc(it.batch_no_snapshot || "-")}</td>
-        <td>${esc(it.expiry_snapshot || "-")}</td>
-        <td class="num">${fmtQty(it.qty)}</td>
-        <td class="num">${Number(it.bonus_pct || 0)}%</td>
-        <td class="num">${money(it.mrp_snapshot)}</td>
-        <td class="num">${money(it.ptr ?? it.rate)}</td>
-        <td class="num">${money(it.line_total)}</td>
-      </tr>`).join("");
+    const rows = (bill.items || []).map((it) => `<tr>
+      <td data-label="Product">${esc(it.product_name_snapshot)}<div class="small muted">${esc(it.source_company_name || "-")} / ${esc(it.source_bill_no || "Doc#" + it.source_doc_id)}</div></td>
+      <td data-label="Batch" class="mono">${esc(it.batch_no_snapshot || "-")}</td>
+      <td data-label="Expiry">${esc(it.expiry_snapshot || "-")}</td>
+      <td data-label="Qty" class="num">${fmtQty(it.qty)}</td>
+      <td data-label="Bonus%" class="num">${Number(it.bonus_pct || 0)}%</td>
+      <td data-label="MRP" class="num">${money(it.mrp_snapshot)}</td>
+      <td data-label="PTR" class="num">${money(it.ptr ?? it.rate)}</td>
+      <td data-label="Amount" class="num">${money(it.line_total)}</td>
+    </tr>`).join("");
 
     const payments = bill.payments || [];
     const reversedIds = new Set(payments.filter((p) => p.reverses_payment_id).map((p) => Number(p.reverses_payment_id)));
     const payRows = payments.map((p) => {
       const canRev = !bill.is_void && !p.is_reversal && Number(p.amount) > 0 && !reversedIds.has(Number(p.payment_id));
       return `<tr class="${p.is_reversal ? "rev-row" : ""}">
-        <td class="mono">#${p.payment_id}</td>
-        <td>${esc(p.date)}</td>
-        <td>${esc(p.method || "-")}</td>
-        <td class="small">${esc([p.reference, p.note].filter(Boolean).join(" — ") || "-")}</td>
-        <td class="num"><strong>${p.amount >= 0 ? "" : "-"}${money(Math.abs(p.amount))}</strong></td>
-        <td class="num">${money(p.running_paid)}</td>
-        <td class="num">${money(p.running_due)}</td>
-        <td class="small muted">${esc(p.recorded_by || "-")}</td>
-        <td>${canRev ? `<button class="btn btn-sm btn-danger" data-revpay="${p.payment_id}">Rev</button>` : ""}</td>
+        <td data-label="#" class="mono">#${p.payment_id}</td>
+        <td data-label="Date">${esc(p.date)}</td>
+        <td data-label="Method">${esc(p.method || "-")}</td>
+        <td data-label="Note" class="small">${esc([p.reference, p.note].filter(Boolean).join(" — ") || "-")}</td>
+        <td data-label="Amount" class="num"><strong>${p.amount >= 0 ? "" : "-"}${money(Math.abs(p.amount))}</strong></td>
+        <td data-label="Paid" class="num">${money(p.running_paid)}</td>
+        <td data-label="Due" class="num">${money(p.running_due)}</td>
+        <td data-label="By" class="small muted">${esc(p.recorded_by || "-")}</td>
+        <td data-label="">${canRev ? `<button class="btn btn-sm btn-danger" data-revpay="${p.payment_id}">Reverse</button>` : ""}</td>
       </tr>`;
     }).join("");
 
     const modLogs = (bill.modification_log || []).slice().reverse().map((m) => `
       <div class="mod-log-item">
-        <div><strong>Rev #${m.revision_no}</strong> &bull; ${esc((m.modified_at || "").slice(0, 16).replace("T", " "))} &bull; by <b>${esc(m.modified_by || "Owner")}</b></div>
-        <div class="muted">Reason: ${esc(m.reason)}</div>
+        <div><strong>Rev #${m.revision_no}</strong> &bull; ${esc((m.modified_at || "").slice(0, 16).replace("T", " "))} &bull; ${esc(m.modified_by || "Owner")}</div>
+        <div class="muted">${esc(m.reason)}</div>
         <ul>${(m.changes || []).map((c) => `<li>${esc(c)}</li>`).join("")}</ul>
       </div>`).join("");
 
-    openModal(`ESTIMATED BILL — ${bill.bill_number}${revNo > 1 ? ` (Rev #${revNo})` : ""}`, `
+    openModal(`${bill.bill_number}${revNo > 1 ? ` (R${revNo})` : ""}`, `
       <div class="grid grid-4" style="margin-bottom:10px">
-        <div><small class="muted">Stockist</small><div><strong>${esc(bill.stockist_name)}</strong></div></div>
-        <div><small class="muted">Party (Buyer)</small><div><strong>${esc(bill.party_name)}</strong> ${esc(bill.party_clinic || "")}</div></div>
-        <div><small class="muted">Bill Date</small><div>${esc(bill.bill_date)}</div></div>
-        <div><small class="muted">Status / Due</small><div><span class="badge badge-${bill.payment_status.toLowerCase()}">${esc(bill.payment_status)}</span> &bull; <strong>${money(bill.balance_due)}</strong></div></div>
+        <div class="rc-kv"><small>Stockist</small><strong>${esc(bill.stockist_name)}</strong></div>
+        <div class="rc-kv"><small>Party</small><strong>${esc(bill.party_name)} ${esc(bill.party_clinic || "")}</strong></div>
+        <div class="rc-kv"><small>Date</small><span>${esc(bill.bill_date)}</span></div>
+        <div class="rc-kv"><small>Status</small><span><span class="badge badge-${bill.payment_status.toLowerCase()}">${esc(bill.payment_status)}</span></span></div>
       </div>
 
-      <div class="tbl-wrap" style="margin-bottom:10px"><table>
-        <thead><tr><th>Product (with Origin)</th><th>Batch</th><th>Exp</th><th class="num">Qty</th><th class="num">Bonus%</th><th class="num">MRP</th><th class="num">PTR</th><th class="num">Amount</th></tr></thead>
+      <table class="m-tbl" style="margin-bottom:12px">
+        <thead><tr><th>Product</th><th>Batch</th><th>Exp</th><th class="num">Qty</th><th class="num">Bonus%</th><th class="num">MRP</th><th class="num">PTR</th><th class="num">Amount</th></tr></thead>
         <tbody>${rows}</tbody>
-      </table></div>
+      </table>
 
       <div class="totals-box" style="margin-bottom:12px">
         <div class="row"><span>Subtotal</span><span>${money(bill.subtotal)}</span></div>
-        <div class="row"><span>Bonus Adjustment</span><span style="color:var(--green)">- ${money(bill.bonus_total || 0)}</span></div>
+        <div class="row"><span>Bonus</span><span style="color:var(--green)">- ${money(bill.bonus_total || 0)}</span></div>
         <div class="row"><span>Discount</span><span>- ${money(bill.discount_total)}</span></div>
-        <div class="row"><span>GST / Tax</span><span>${money(bill.tax_total)}</span></div>
-        <div class="row grand"><span>Net Payable</span><span>${money(bill.net_total)}</span></div>
-        <div class="row"><span>Total Paid</span><strong style="color:var(--green)">${money(bill.amount_paid)}</strong></div>
-        <div class="row"><span>Balance Due</span><strong style="color:var(--red)">${money(bill.balance_due)}</strong></div>
+        <div class="row"><span>GST</span><span>${money(bill.tax_total)}</span></div>
+        <div class="row grand"><span>Total</span><span>${money(bill.net_total)}</span></div>
+        <div class="row"><span>Paid</span><strong style="color:var(--green)">${money(bill.amount_paid)}</strong></div>
+        <div class="row"><span>Due</span><strong style="color:var(--red)">${money(bill.balance_due)}</strong></div>
       </div>
 
-      <div class="toolbar-group" style="justify-content:flex-end">
-        <a class="btn btn-primary btn-sm" href="/api/sales/${bill.bill_id}/pdf" target="_blank" rel="noopener">Open / Print PDF</a>
-        <a class="btn btn-sm" href="/api/sales/${bill.bill_id}/pdf" download="${esc(bill.bill_number)}_ESTIMATED_BILL.pdf">Download PDF</a>
-        <button class="btn btn-whatsapp btn-sm" id="btnShareWaModal">Share on WhatsApp</button>
-        ${!bill.is_void ? `<button class="btn btn-soft btn-sm" id="btnEditBillModal">Edit Bill</button>` : ""}
+      <div class="record-card-actions" style="border-top:none;padding-top:0">
+        <a class="btn btn-primary btn-sm" href="/api/sales/${bill.bill_id}/pdf" target="_blank" rel="noopener">Print PDF</a>
+        <a class="btn btn-sm" href="/api/sales/${bill.bill_id}/pdf" download="${esc(bill.bill_number)}_ESTIMATED_BILL.pdf">Download</a>
+        <button class="btn btn-whatsapp btn-sm" id="btnShareWaModal">WhatsApp</button>
+        ${!bill.is_void ? `<button class="btn btn-soft btn-sm" id="btnEditBillModal">Edit</button>` : ""}
         ${!bill.is_void ? `<button class="btn btn-danger btn-sm" id="btnVoidBill">Void</button>` : ""}
       </div>
       ${bill.is_void ? `<div class="banner banner-err" style="margin-top:10px">Voided: ${esc(bill.void_reason)}</div>` : ""}
 
       <div class="sec-block">
-        <h3><span>Payment Ledger (Installments)</span><span class="badge badge-unknown">${payments.length} entr${payments.length === 1 ? "y" : "ies"}</span></h3>
-        ${payments.length ? `<div class="tbl-wrap" style="margin-bottom:10px"><table>
-          <thead><tr><th>#</th><th>Date</th><th>Method</th><th>Ref / Note</th><th class="num">Amount</th><th class="num">Paid</th><th class="num">Due</th><th>By</th><th></th></tr></thead>
+        <h3><span>Payments</span><span class="badge badge-unknown">${payments.length}</span></h3>
+        ${payments.length ? `<table class="m-tbl" style="margin-bottom:10px">
+          <thead><tr><th>#</th><th>Date</th><th>Method</th><th>Note</th><th class="num">Amount</th><th class="num">Paid</th><th class="num">Due</th><th>By</th><th></th></tr></thead>
           <tbody>${payRows}</tbody>
-        </table></div>` : `<div class="muted" style="margin-bottom:10px">No payments recorded yet.</div>`}
+        </table>` : `<div class="muted" style="margin-bottom:10px">No payments yet.</div>`}
 
         ${!bill.is_void ? `
-        <div class="grid grid-4" style="background:var(--surface-alt);padding:10px;border-radius:10px;border:1px solid var(--border);align-items:end">
-          <label class="field">Installment (&#8377;)<input id="payAmt" type="number" step="0.01" min="0.01" placeholder="${bill.balance_due > 0 ? bill.balance_due.toFixed(2) : "0.00"}"></label>
+        <div class="grid grid-2" style="background:var(--surface-alt);padding:12px;border-radius:10px;border:1px solid var(--border)">
+          <label class="field">Amount (&#8377;)<input id="payAmt" type="number" step="0.01" min="0.01" placeholder="${bill.balance_due > 0 ? bill.balance_due.toFixed(2) : "0.00"}"></label>
           <label class="field">Date<input id="payDate" type="date" value="${todayISO()}"></label>
           <label class="field">Method<select id="payMethod"><option>Cash</option><option>UPI</option><option>Bank/NEFT</option><option>Cheque</option><option>Card</option><option>Other</option></select></label>
           <label class="field">Ref / UTR<input id="payRef" placeholder="Optional"></label>
-          <label class="field" style="grid-column:span 3">Note<input id="payNote" placeholder="Installment remark"></label>
-          <button class="btn btn-primary" id="btnAddPayment">+ Record Payment</button>
+          <label class="field span-full">Note<input id="payNote" placeholder="Optional"></label>
+          <div class="span-full" style="display:flex;justify-content:flex-end">
+            <button class="btn btn-primary" id="btnAddPayment">Add Payment</button>
+          </div>
         </div>` : ""}
       </div>
 
       <div class="sec-block">
-        <h3><span>Modification Log</span><span class="badge badge-teal">Rev #${revNo}</span></h3>
-        ${modLogs || `<div class="muted">No modifications yet — original bill (Rev #1).</div>`}
+        <h3><span>Edit Log</span><span class="badge badge-teal">R${revNo}</span></h3>
+        ${modLogs || `<div class="muted">No edits yet.</div>`}
       </div>
     `);
 
@@ -909,13 +970,13 @@
     $("btnEditBillModal")?.addEventListener("click", () => openEditBillModal(bill));
     $("btnAddPayment")?.addEventListener("click", async () => {
       const amt = Number($("payAmt").value || 0);
-      if (amt <= 0) return toast("Enter installment amount > 0.", true);
+      if (amt <= 0) return toast("Enter amount > 0.", true);
       try {
         const updated = await api(`/api/sales/${bill.bill_id}/payments`, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ amount: amt, date: $("payDate").value, method: $("payMethod").value, reference: $("payRef").value, note: $("payNote").value }),
         });
-        toast("Payment installment recorded!");
+        toast("Payment added");
         openBillModal(updated);
         loadRegister();
         loadHomeKpis();
@@ -923,14 +984,14 @@
     });
     $("modalBody").querySelectorAll("[data-revpay]").forEach((btn) =>
       btn.addEventListener("click", async () => {
-        const reason = prompt("Reason for reversing this payment entry?");
+        const reason = prompt("Reason for reversing this payment?");
         if (!reason) return;
         try {
           const updated = await api(`/api/sales/${bill.bill_id}/payments/${btn.dataset.revpay}/reverse`, {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ reason }),
           });
-          toast("Payment entry reversed in ledger.");
+          toast("Payment reversed");
           openBillModal(updated);
           loadRegister();
           loadHomeKpis();
@@ -938,14 +999,14 @@
       })
     );
     $("btnVoidBill")?.addEventListener("click", async () => {
-      const reason = prompt("Reason for voiding this bill? (Stock returns to exact lots)");
+      const reason = prompt("Reason for voiding this bill?");
       if (!reason) return;
       try {
         const updated = await api(`/api/sales/${bill.bill_id}/void`, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ reason }),
         });
-        toast("Bill voided & stock restored.");
+        toast("Bill voided");
         openBillModal(updated);
         loadRegister();
         loadHomeKpis();
@@ -954,61 +1015,56 @@
   }
 
   async function openEditBillModal(bill) {
-    // Load available lots for this stockist (including 0-stock so existing lots on this bill are always selectable!)
     const groups = await api(`/api/inventory?stockist_id=${bill.stockist_id}&include_zero=true`);
     const lotMap = new Map();
     groups.forEach((g) => g.lots.forEach((l) => lotMap.set(Number(l.lot_id), { ...l, product_name: g.canonical_name })));
     const allLots = Array.from(lotMap.values());
 
-    openModal(`Edit Bill — ${bill.bill_number} (Creates Rev #${Number(bill.revision_no || 1) + 1})`, `
-      <div class="banner banner-info">All changes are saved with a permanent audit entry inside the bill's Modification Log, and stock adjusts automatically.</div>
-      <div class="grid grid-3" style="margin-bottom:10px">
-        <label class="field">Party Name<input id="edParty" list="dlParties" value="${esc(bill.party_name)}"></label>
-        <label class="field">Clinic / Business<input id="edClinic" value="${esc(bill.party_clinic || "")}"></label>
-        <label class="field">Party Phone<input id="edPhone" value="${esc(bill.party_phone || "")}"></label>
-        <label class="field">Bill Date<input id="edDate" type="date" value="${esc(bill.bill_date)}"></label>
-        <label class="field" style="grid-column:span 2">Notes<input id="edNotes" value="${esc(bill.notes || "")}"></label>
+    openModal(`Edit ${bill.bill_number}`, `
+      <div class="grid grid-2" style="margin-bottom:12px">
+        <label class="field">Party<input id="edParty" list="dlParties" value="${esc(bill.party_name)}"></label>
+        <label class="field">Clinic / Firm<input id="edClinic" value="${esc(bill.party_clinic || "")}"></label>
+        <label class="field">Phone<input id="edPhone" value="${esc(bill.party_phone || "")}"></label>
+        <label class="field">Date<input id="edDate" type="date" value="${esc(bill.bill_date)}"></label>
+        <label class="field span-full">Notes<input id="edNotes" value="${esc(bill.notes || "")}"></label>
       </div>
       <div class="toolbar">
-        <strong>Bill Line Items</strong>
-        <button class="btn btn-sm btn-soft" id="btnEdAddRow">+ Add Row</button>
+        <strong>Items</strong>
+        <button class="btn btn-sm btn-soft" id="btnEdAddRow">+ Add Item</button>
       </div>
-      <div class="tbl-wrap" style="margin-bottom:12px"><table>
-        <thead><tr><th style="min-width:220px">Product / Lot</th><th class="num">Qty</th><th class="num">Bonus%</th><th class="num">MRP</th><th class="num">PTR</th><th class="num">Disc%</th><th class="num">GST%</th><th class="num">Amount</th><th></th></tr></thead>
-        <tbody id="edItemsBody"></tbody>
-      </table></div>
+      <div id="edItemsList" class="item-cards" style="margin-bottom:12px"></div>
       <div class="totals-box" style="margin-bottom:12px">
         <div class="row"><span>Subtotal</span><strong id="edSub">&#8377;0.00</strong></div>
         <div class="row"><span>Bonus</span><span id="edBon" style="color:var(--green)">- &#8377;0.00</span></div>
         <div class="row"><span>Discount</span><span id="edDisc">- &#8377;0.00</span></div>
-        <div class="row"><span>GST / Tax</span><span id="edTax">&#8377;0.00</span></div>
-        <div class="row grand"><span>New Net Payable</span><span id="edNet">&#8377;0.00</span></div>
+        <div class="row"><span>GST</span><span id="edTax">&#8377;0.00</span></div>
+        <div class="row grand"><span>Total</span><span id="edNet">&#8377;0.00</span></div>
       </div>
-      <label class="field" style="margin-bottom:12px">Reason for Modification (Required) *
-        <input id="edReason" placeholder="e.g. Updated bonus%, corrected qty, changed party phone">
+      <label class="field" style="margin-bottom:12px">Reason *
+        <input id="edReason" placeholder="What changed?">
       </label>
-      <div style="display:flex;justify-content:flex-end;gap:8px">
+      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap">
         <button class="btn" id="btnEdCancel">Cancel</button>
-        <button class="btn btn-primary" id="btnEdSave">Save Revision &amp; Update PDF</button>
+        <button class="btn btn-primary" id="btnEdSave">Save Edit</button>
       </div>
     `);
 
     const recalcEd = () => {
-      const t = computeTableTotals("#edItemsBody");
+      const t = computeItemsTotals("#edItemsList");
       $("edSub").textContent = money(t.sub);
       $("edBon").textContent = "- " + money(t.bon);
       $("edDisc").textContent = "- " + money(t.disc);
       $("edTax").textContent = money(t.tax);
       $("edNet").textContent = money(t.net);
     };
-    (bill.items || []).forEach((it) => appendBillRow($("edItemsBody"), allLots, recalcEd, it));
-    $("btnEdAddRow").addEventListener("click", () => appendBillRow($("edItemsBody"), allLots, recalcEd));
+    (bill.items || []).forEach((it) => appendBillItemCard("edItemsList", allLots, recalcEd, it));
+    $("btnEdAddRow").addEventListener("click", () => appendBillItemCard("edItemsList", allLots, recalcEd));
     $("btnEdCancel").addEventListener("click", () => openBillModal(bill));
     $("btnEdSave").addEventListener("click", async () => {
       const reason = $("edReason").value.trim();
-      if (!reason) return toast("Please enter a modification reason.", true);
-      const items = readBillRows("#edItemsBody");
-      if (!items.length) return toast("Bill must have at least one item.", true);
+      if (!reason) return toast("Enter a reason.", true);
+      const items = readBillItems("#edItemsList");
+      if (!items.length) return toast("Add at least one item.", true);
       $("btnEdSave").disabled = true;
       try {
         const updated = await api(`/api/sales/${bill.bill_id}`, {
@@ -1022,7 +1078,7 @@
             reason, items,
           }),
         });
-        toast(`Saved ${updated.bill_number} (Rev #${updated.revision_no})`);
+        toast(`Saved R${updated.revision_no}`);
         openBillModal(updated);
         loadRegister();
         loadHomeKpis();
@@ -1033,7 +1089,7 @@
     });
   }
 
-  // ---------- TAB 4: REGISTER ----------
+  // ---------- Register ----------
   function regQuery() {
     const p = new URLSearchParams();
     if ($("regStockist").value) p.set("stockist_id", $("regStockist").value);
@@ -1049,47 +1105,52 @@
     const s = res.summary;
     $("regStats").innerHTML = `
       <div class="stat-card"><small>Bills</small><strong>${s.count}</strong></div>
-      <div class="stat-card"><small>Total Billed</small><strong>${money(s.total_billed)}</strong></div>
-      <div class="stat-card"><small>Collected</small><strong style="color:var(--green)">${money(s.total_paid)}</strong></div>
-      <div class="stat-card"><small>Balance Due</small><strong style="color:var(--red)">${money(s.total_due)}</strong></div>
+      <div class="stat-card"><small>Billed</small><strong>${money(s.total_billed)}</strong></div>
+      <div class="stat-card"><small>Paid</small><strong style="color:var(--green)">${money(s.total_paid)}</strong></div>
+      <div class="stat-card"><small>Due</small><strong style="color:var(--red)">${money(s.total_due)}</strong></div>
     `;
-    $("regBody").innerHTML = res.bills.length
+    $("regList").innerHTML = res.bills.length
       ? res.bills.map((b) => `
-        <tr>
-          <td class="mono"><strong>${esc(b.bill_number)}</strong>${b.revision_no > 1 ? ` <span class="badge badge-teal">R${b.revision_no}</span>` : ""}</td>
-          <td>${esc(b.bill_date)}</td>
-          <td>${esc(b.stockist_name)}</td>
-          <td>${esc(b.party_name)}</td>
-          <td class="num">${b.item_count}</td>
-          <td class="num">${money(b.net_total)}</td>
-          <td class="num">${money(b.amount_paid)} <span class="small muted">(${b.payment_count || 0})</span></td>
-          <td class="num"><strong>${money(b.balance_due)}</strong></td>
-          <td><span class="badge badge-${b.payment_status.toLowerCase()}">${esc(b.payment_status)}</span></td>
-          <td style="white-space:nowrap">
+        <div class="record-card">
+          <div class="record-card-top">
+            <div>
+              <div class="record-card-title mono">${esc(b.bill_number)}${b.revision_no > 1 ? ` <span class="badge badge-teal">R${b.revision_no}</span>` : ""}</div>
+              <div class="small muted">${esc(b.party_name)} &bull; ${esc(b.bill_date)}</div>
+            </div>
+            <span class="badge badge-${b.payment_status.toLowerCase()}">${esc(b.payment_status)}</span>
+          </div>
+          <div class="record-card-meta">
+            <div class="rc-kv"><small>Stockist</small><span>${esc(b.stockist_name)}</span></div>
+            <div class="rc-kv"><small>Items</small><span>${b.item_count}</span></div>
+            <div class="rc-kv"><small>Total</small><strong>${money(b.net_total)}</strong></div>
+            <div class="rc-kv"><small>Paid</small><span>${money(b.amount_paid)} (${b.payment_count || 0})</span></div>
+            <div class="rc-kv"><small>Due</small><strong style="color:${b.balance_due > 0 ? "var(--red)" : "var(--text)"}">${money(b.balance_due)}</strong></div>
+          </div>
+          <div class="record-card-actions">
             <button class="btn btn-sm" data-openbill="${b.bill_id}">View</button>
-            <button class="btn btn-sm btn-whatsapp" data-wabill="${b.bill_id}">WA</button>
-          </td>
-        </tr>`).join("")
-      : `<tr><td colspan="10"><div class="empty-state"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/></svg><h4>No Estimated Bills yet</h4><p>Create your first bill from the New Bill tab to track party installments.</p></div></td></tr>`;
+            <button class="btn btn-sm btn-whatsapp" data-wabill="${b.bill_id}">WhatsApp</button>
+          </div>
+        </div>`).join("")
+      : `<div class="empty-state"><h4>No bills yet</h4><p>Create one from the Bill tab.</p></div>`;
 
-    $("regBody").querySelectorAll("[data-openbill]").forEach((btn) =>
+    $("regList").querySelectorAll("[data-openbill]").forEach((btn) =>
       btn.addEventListener("click", async () => openBillModal(await api(`/api/sales/${btn.dataset.openbill}`)))
     );
-    $("regBody").querySelectorAll("[data-wabill]").forEach((btn) =>
+    $("regList").querySelectorAll("[data-wabill]").forEach((btn) =>
       btn.addEventListener("click", async () => shareBillWhatsApp(await api(`/api/sales/${btn.dataset.wabill}`)))
     );
   }
   $("btnRegRefresh").addEventListener("click", loadRegister);
   $("btnRegCsv").addEventListener("click", () => (window.location = `/api/sales/export/csv?${regQuery()}`));
 
-  // ---------- TAB 5: SETTINGS, TEAM & SYNC ----------
+  // ---------- Settings ----------
   $("btnSaveSettings").addEventListener("click", async () => {
     try {
       await api("/api/settings", {
         method: "PUT", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ business_name: $("setBizName").value, business_phone: $("setBizPhone").value, business_address: $("setBizAddr").value, payment_footer: $("setFooter").value }),
       });
-      toast("Business details saved.");
+      toast("Saved");
       loadMeta();
     } catch (err) { toast(err.message, true); }
   });
@@ -1100,52 +1161,48 @@
   });
 
   async function loadSettingsAndHealth() {
-    const [h, team] = await Promise.all([api("/api/health"), api("/api/team").catch(() => null)]);
-    if (team) {
-      $("teamRoleBadge").textContent = team.role || "OWNER";
-      const memberRows = (team.members || []).map((m) => `<tr><td><strong>${esc(m.display_name)}</strong></td><td class="mono">${esc(m.username)}</td><td><span class="badge badge-${m.role === "OWNER" ? "teal" : "unknown"}">${esc(m.role)}</span></td></tr>`).join("");
-      $("teamBox").innerHTML = `
-        <div class="grid grid-3" style="margin-bottom:10px">
-          <div class="stat-card"><small>Workspace</small><strong style="font-size:15px">${esc(team.workspace_name || team.tenant_id)}</strong><span class="stat-sub mono">${esc(team.tenant_id)}</span></div>
-          <div class="stat-card"><small>Signed In As</small><strong style="font-size:15px">${esc(state.auth.user?.display_name || "Owner")}</strong><span class="stat-sub mono">${esc(state.auth.user?.username || "")}</span></div>
-          ${team.invite_code ? `<div class="stat-card"><small>Staff Invite Code</small><strong class="mono" style="font-size:17px">${esc(team.invite_code)}</strong><div style="margin-top:4px;display:flex;gap:6px"><button class="btn btn-sm" id="btnCopyInvite">Copy</button><button class="btn btn-sm" id="btnRegenInvite">Regenerate</button></div></div>` : ""}
-        </div>
-        ${memberRows ? `<div class="tbl-wrap"><table><thead><tr><th>Name</th><th>Username</th><th>Role</th></tr></thead><tbody>${memberRows}</tbody></table></div>` : `<div class="small muted">Each user signs in with their own Google account and Google Drive. Manage opt-in view-only access on the Shared Workspaces page.</div>`}
-      `;
-      $("btnCopyInvite")?.addEventListener("click", () => { navigator.clipboard?.writeText(team.invite_code); toast("Invite code copied!"); });
-      $("btnRegenInvite")?.addEventListener("click", async () => {
-        await api("/api/team/invite/regenerate", { method: "POST" });
-        toast("Invite code regenerated.");
-        loadSettingsAndHealth();
-      });
-    }
+    const h = await api("/api/health");
+    if (h.needs_reauth) { $("lockOverlay").classList.add("open"); return; }
+    const u = state.auth.user;
+    $("accountBox").innerHTML = u
+      ? `<div class="grid grid-3">
+          <div class="stat-card"><small>Name</small><strong style="font-size:15px">${esc(u.display_name || "-")}</strong></div>
+          <div class="stat-card"><small>Email</small><strong class="mono" style="font-size:13px;word-break:break-all">${esc(u.email || u.username || "-")}</strong></div>
+          <div class="stat-card"><small>Drive</small><strong style="font-size:15px">${u.drive_mode === "user_drive" ? "Your Google Drive" : "Local"}</strong></div>
+        </div>`
+      : `<div class="muted">Local mode</div>`;
 
     const st = h.storage || {};
     renderSyncPill(st);
     $("syncStatusBox").innerHTML = `
-      <div class="grid grid-4">
-        <div class="stat-card"><small>Storage Mode</small><strong>${st.gdrive_connected ? "Google Drive" : "Local Cache"}</strong><span class="stat-sub">${esc(st.status || "")}</span></div>
-        <div class="stat-card"><small>Pending Queue</small><strong>${st.pending_events || 0} ev / ${st.pending_files || 0} file(s)</strong><span class="stat-sub">Seq #${st.last_event_seq || 0}</span></div>
-        <div class="stat-card"><small>Compacted Snapshot</small><strong>#${st.snapshot_event_seq || 0}</strong><span class="stat-sub">Synced total: ${st.total_events_synced || 0}</span></div>
-        <div class="stat-card"><small>Last Sync</small><strong style="font-size:13px">${st.last_sync_at ? esc(st.last_sync_at.slice(0, 19).replace("T", " ")) : "Not yet"}</strong>${st.last_error ? `<span class="small" style="color:var(--red)">${esc(st.last_error)}</span>` : ""}</div>
+      <div class="stats-row" style="margin-bottom:0">
+        <div class="stat-card"><small>Status</small><strong>${st.gdrive_connected ? "Connected" : "Local"}</strong></div>
+        <div class="stat-card"><small>Pending</small><strong>${(st.pending_events || 0) + (st.pending_files || 0)}</strong></div>
+        <div class="stat-card"><small>Snapshot</small><strong>#${st.snapshot_event_seq || 0}</strong></div>
+        <div class="stat-card"><small>Last Sync</small><strong style="font-size:13px">${st.last_sync_at ? esc(st.last_sync_at.slice(0, 19).replace("T", " ")) : "—"}</strong>${st.last_error ? `<span class="small" style="color:var(--red)">${esc(st.last_error)}</span>` : ""}</div>
       </div>`;
 
     const ai = h.ai || {};
-    const rows = Object.entries(ai.usage_by_provider || {}).map(([prov, stats]) => `
-      <tr><td><strong>${esc(prov)}</strong></td><td class="num">${stats.calls}</td><td class="num">${stats.ok_calls}</td><td class="num">${stats.error_calls}</td><td class="num">${stats.input_tokens || 0} / ${stats.output_tokens || 0}</td><td class="num">$${Number(stats.total_cost_usd || 0).toFixed(4)}</td></tr>`).join("");
+    const rows = Object.entries(ai.usage_by_provider || {}).map(([prov, stats]) => `<tr>
+      <td data-label="Provider"><strong>${esc(prov)}</strong></td>
+      <td data-label="Calls" class="num">${stats.calls}</td>
+      <td data-label="OK" class="num">${stats.ok_calls}</td>
+      <td data-label="Err" class="num">${stats.error_calls}</td>
+      <td data-label="Cost" class="num">$${Number(stats.total_cost_usd || 0).toFixed(4)}</td>
+    </tr>`).join("");
     $("aiStatusBox").innerHTML = `
-      <div class="grid grid-3" style="margin-bottom:10px">
-        <div class="stat-card"><small>Gemini Primary</small><strong>${ai.gemini_configured ? "Configured" : "Missing Key"}</strong><span class="stat-sub">${esc((ai.gemini_models || []).join(" → "))}</span></div>
-        <div class="stat-card"><small>OpenAI Fallback</small><strong style="color:${ai.openai_fallback_enabled ? "#b45309" : "#15803d"}">${ai.openai_fallback_enabled ? "ENABLED" : "OFF (Safe)"}</strong><span class="stat-sub">Hard cap: $${Number(ai.openai_lifetime_cap_usd || 0.8).toFixed(2)} lifetime</span></div>
-        <div class="stat-card"><small>OpenAI Spent</small><strong>$${Number(ai.openai_spent_usd || 0).toFixed(4)}</strong><span class="stat-sub">Blocked before $1.00</span></div>
+      <div class="grid grid-3" style="margin-bottom:${rows ? "10px" : "0"}">
+        <div class="stat-card"><small>Gemini</small><strong>${ai.gemini_configured ? "Ready" : "Missing Key"}</strong></div>
+        <div class="stat-card"><small>OpenAI Fallback</small><strong style="color:${ai.openai_fallback_enabled ? "var(--amber)" : "var(--green)"}">${ai.openai_fallback_enabled ? "ON" : "OFF"}</strong></div>
+        <div class="stat-card"><small>OpenAI Spend</small><strong>$${Number(ai.openai_spent_usd || 0).toFixed(4)}</strong></div>
       </div>
-      ${rows ? `<div class="tbl-wrap"><table><thead><tr><th>Provider</th><th class="num">Calls</th><th class="num">OK</th><th class="num">Err</th><th class="num">Tokens (In/Out)</th><th class="num">Est. Cost</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="muted">No AI extractions run yet.</div>`}`;
+      ${rows ? `<table class="m-tbl"><thead><tr><th>Provider</th><th class="num">Calls</th><th class="num">OK</th><th class="num">Err</th><th class="num">Cost</th></tr></thead><tbody>${rows}</tbody></table>` : ""}`;
   }
 
   function renderSyncPill(st) {
     const pill = $("syncPill");
     if (!pill || !st) return;
-    const labels = { synced: "Drive Synced", syncing: "Syncing...", pending: `Syncing (${(st.pending_events || 0) + (st.pending_files || 0)})`, error: "Sync Error", local_only: "Local Cache" };
+    const labels = { synced: "Synced", syncing: "Syncing...", pending: `Pending (${(st.pending_events || 0) + (st.pending_files || 0)})`, error: "Sync Error", local_only: "Local" };
     pill.textContent = labels[st.status] || st.status || "Sync";
     pill.className = `sync-pill ${st.status || ""}`;
   }
@@ -1161,14 +1218,14 @@
     try {
       const res = await api("/api/sync/now?compact=true", { method: "POST" });
       renderSyncPill(res.sync);
-      toast(res.message || "Synced & compacted to Google Drive!");
+      toast("Synced");
       if ($("tab-settings").classList.contains("active")) loadSettingsAndHealth();
     } catch (err) { pill.textContent = orig; toast(err.message, true); }
   }
   $("syncPill").addEventListener("click", triggerSyncNow);
   $("btnSyncNowSettings").addEventListener("click", triggerSyncNow);
 
-  // ---------- One-Click Google Auth ----------
+  // Boot
   async function bootData() {
     await Promise.all([loadMeta(), loadIntakeHistory(), loadHomeKpis()]);
     if (!window.__syncPoller) window.__syncPoller = setInterval(pollSyncStatus, 30000);
@@ -1179,7 +1236,7 @@
       const auth = await fetch("/api/auth/status").then((r) => r.json());
       state.auth = auth;
       const oauthErr = new URLSearchParams(window.location.search).get("auth_error");
-      if (oauthErr) $("lockErr").textContent = "Google sign-in error: " + oauthErr;
+      if (oauthErr) $("lockErr").textContent = "Sign-in error: " + oauthErr;
       if (auth.auth_required && !auth.authenticated) {
         $("lockOverlay").classList.add("open");
         return;

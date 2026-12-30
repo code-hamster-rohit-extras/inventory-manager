@@ -8,27 +8,27 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <title>Inventory Manager — Stocks &amp; Estimated Bills</title>
-  <link rel="stylesheet" href="/static/styles.css?v=6">
+  <title>Inventory Manager</title>
+  <link rel="stylesheet" href="/static/styles.css?v=7">
 </head>
 <body>
   <header class="app-header">
     <div class="header-inner">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/>
             <path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>
           </svg>
         </div>
         <div class="brand-text">
           <h1>Inventory Manager</h1>
-          <small>Company &rarr; Stockist &rarr; Party Billing</small>
+          <small>Stock &amp; Billing</small>
         </div>
       </div>
 
       <div class="header-right">
-        <button class="sync-pill" id="syncPill" title="Tap to sync &amp; compact to Google Drive">Connecting...</button>
+        <button class="sync-pill" id="syncPill" title="Sync to Google Drive">Connecting...</button>
         <nav class="top-nav" aria-label="Primary navigation">
           <button class="nav-btn active" data-tab="intake">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
@@ -56,65 +56,50 @@
   </header>
 
   <main class="container">
-    <!-- ============ TAB 1: INTAKE (Company -> Stockist) ============ -->
+    <!-- Intake -->
     <section id="tab-intake" class="tab-panel active">
       <div class="section-intro">
-        <div>
-          <h2>Stock Intake</h2>
-          <p>Company &rarr; Stockist: capture bills, challans, slips, or packs — or add stock manually.</p>
-        </div>
-        <button class="btn btn-soft" id="btnStartManual">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-          Add Manually
-        </button>
+        <h2>Intake</h2>
+        <button class="btn btn-soft" id="btnStartManual">+ Add Manually</button>
       </div>
 
       <div class="stats-row" id="homeKpis">
-        <div class="stat-card clickable" data-jump="stock"><small>Products in Stock</small><strong id="kpiProducts">&mdash;</strong><span class="stat-sub">Tap to browse lots</span></div>
-        <div class="stat-card clickable" data-jump="register"><small>Estimated Bills</small><strong id="kpiBills">&mdash;</strong><span class="stat-sub">Stockist-wise register</span></div>
-        <div class="stat-card clickable" data-jump="register"><small>Total Billed</small><strong id="kpiBilled">&mdash;</strong><span class="stat-sub">Active bills</span></div>
-        <div class="stat-card clickable" data-jump="register"><small>Pending Due</small><strong id="kpiDue" style="color:var(--red)">&mdash;</strong><span class="stat-sub">From parties</span></div>
+        <div class="stat-card clickable" data-jump="stock"><small>Products</small><strong id="kpiProducts">&mdash;</strong></div>
+        <div class="stat-card clickable" data-jump="register"><small>Bills</small><strong id="kpiBills">&mdash;</strong></div>
+        <div class="stat-card clickable" data-jump="register"><small>Billed</small><strong id="kpiBilled">&mdash;</strong></div>
+        <div class="stat-card clickable" data-jump="register"><small>Due</small><strong id="kpiDue" style="color:var(--red)">&mdash;</strong></div>
       </div>
 
       <div class="card">
         <div class="stepper" id="intakeStepper">
-          <div class="step-item active" id="step1"><span class="step-num">1</span><span>Add Bill Photos</span></div>
-          <div class="step-item" id="step2"><span class="step-num">2</span><span>AI Extracts Items</span></div>
-          <div class="step-item" id="step3"><span class="step-num">3</span><span>Verify &amp; Save</span></div>
+          <div class="step-item active" id="step1"><span class="step-num">1</span><span>Upload</span></div>
+          <div class="step-item" id="step2"><span class="step-num">2</span><span>Extract</span></div>
+          <div class="step-item" id="step3"><span class="step-num">3</span><span>Save</span></div>
         </div>
 
         <div class="upload-zone" id="uploadDropZone">
-          <div class="upload-icon-circle">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
-          </div>
-          <h3>Snap or drop your bill photos</h3>
-          <p>Printed company bills, delivery challans, handwritten slips, or medicine boxes/strips — mix multiple photos freely.</p>
+          <h3>Upload bill photos</h3>
+          <p>Printed bills, challans, slips, or product boxes.</p>
           <div class="upload-actions">
             <label class="btn btn-primary btn-lg" style="margin:0">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-              Take Photo
+              Camera
               <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden>
             </label>
             <label class="btn btn-lg" style="margin:0">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
-              Choose Photos
+              Gallery
               <input type="file" id="galleryInput" accept="image/*" multiple hidden>
             </label>
-            <button class="btn btn-primary btn-lg" id="btnExtractAI" disabled>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
-              Extract with AI
-            </button>
+            <button class="btn btn-primary btn-lg" id="btnExtractAI" disabled>Extract</button>
             <button class="btn btn-lg" id="btnClearPhotos" style="display:none">Clear</button>
           </div>
           <div class="thumbs" id="selectedThumbs"></div>
-          <div id="extractStatus" class="muted" style="margin-top:10px"></div>
+          <div id="extractStatus" class="muted" style="margin-top:8px"></div>
         </div>
       </div>
 
-      <!-- Review & Commit Panel -->
       <div class="card" id="reviewCard" style="display:none;border-color:#99f6e4">
         <h2 class="card-title">
-          <span id="reviewTitle">Review &amp; Confirm Stock Entry</span>
+          <span id="reviewTitle">Review Entry</span>
           <div class="toolbar-group">
             <span class="badge badge-ai" id="reviewModeBadge">AI</span>
             <button class="btn btn-sm" id="btnCloseReview">Cancel</button>
@@ -125,71 +110,45 @@
           <div class="review-images" id="reviewImagesCol"></div>
           <div>
             <div class="grid grid-3" style="margin-bottom:12px">
-              <label class="field">Company (Source)
-                <input id="rvCompany" list="dlCompanies" placeholder="Supplier / Pharma Co.">
+              <label class="field">Company
+                <input id="rvCompany" list="dlCompanies" placeholder="Company name">
               </label>
-              <label class="field">Stockist (Receiving Stock) *
-                <input id="rvStockist" list="dlStockists" placeholder="Distributor / Stockist" required>
+              <label class="field">Stockist *
+                <input id="rvStockist" list="dlStockists" placeholder="Stockist name" required>
               </label>
-              <label class="field">Bill / Challan No.
-                <input id="rvBillNo" placeholder="e.g. INV-123">
+              <label class="field">Bill No.
+                <input id="rvBillNo" placeholder="INV-123">
               </label>
-              <label class="field">Bill Date
+              <label class="field">Date
                 <input id="rvBillDate" type="date">
               </label>
-              <label class="field">Document Type
+              <label class="field">Type
                 <select id="rvDocType">
                   <option value="printed_bill">Printed Bill</option>
-                  <option value="challan">Delivery Challan</option>
+                  <option value="challan">Challan</option>
                   <option value="handwritten_slip">Handwritten Slip</option>
-                  <option value="product_photo">Product Box / Strip</option>
-                  <option value="mixed">Mixed Photos</option>
-                  <option value="manual">Manual Entry</option>
+                  <option value="product_photo">Product Pack</option>
+                  <option value="mixed">Mixed</option>
+                  <option value="manual">Manual</option>
                 </select>
               </label>
-              <label class="field">Bill Grand Total (&#8377;)
+              <label class="field">Total (&#8377;)
                 <input id="rvGrandTotal" type="number" step="0.01" placeholder="0.00">
               </label>
+              <label class="field span-full">Notes
+                <input id="rvNotes" placeholder="Optional note">
+              </label>
             </div>
-            <label class="field" style="margin-bottom:10px">Notes
-              <input id="rvNotes" placeholder="Optional remarks">
-            </label>
             <div id="rvExtraFields" class="kv-list" style="margin-bottom:12px"></div>
 
             <div class="toolbar">
-              <div>
-                <strong>Line Items</strong>
-                <span class="muted"> &bull; Different price or expiry stays as a separate lot</span>
-              </div>
-              <button class="btn btn-sm btn-soft" id="btnAddReviewRow">+ Add Row</button>
+              <strong>Items</strong>
+              <button class="btn btn-sm btn-soft" id="btnAddReviewRow">+ Add Item</button>
             </div>
-            <div class="tbl-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Product Name *</th>
-                    <th>Batch</th>
-                    <th>Expiry</th>
-                    <th class="num">Qty *</th>
-                    <th class="num">Free</th>
-                    <th class="num">Buy Rate</th>
-                    <th class="num">MRP</th>
-                    <th class="num">PTR</th>
-                    <th class="num">Disc%</th>
-                    <th class="num">GST%</th>
-                    <th class="num">Line Total</th>
-                    <th>Check</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody id="reviewItemsBody"></tbody>
-              </table>
-            </div>
-            <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px;flex-wrap:wrap">
-              <button class="btn btn-primary btn-lg" id="btnCommitIntake">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
-                Save to Inventory Ledger
-              </button>
+            <div id="reviewItemsList" class="item-cards"></div>
+
+            <div style="display:flex;justify-content:flex-end;margin-top:14px">
+              <button class="btn btn-primary btn-lg" id="btnCommitIntake">Save Stock</button>
             </div>
           </div>
         </div>
@@ -197,42 +156,19 @@
 
       <div class="card">
         <h2 class="card-title">
-          <span>Recent Intake History</span>
+          <span>Recent Intake</span>
           <button class="btn btn-sm" id="btnRefreshDocs">Refresh</button>
         </h2>
-        <div class="tbl-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Doc</th>
-                <th>Date</th>
-                <th>Company &rarr; Stockist</th>
-                <th>Bill No.</th>
-                <th>Entry</th>
-                <th class="num">Items</th>
-                <th class="num">Photos</th>
-                <th class="num">Total</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody id="intakeHistoryBody"></tbody>
-          </table>
-        </div>
+        <div id="intakeHistoryList" class="stack-list"></div>
       </div>
     </section>
 
-    <!-- ============ TAB 2: STOCK (Product -> Lot Sub-rows) ============ -->
+    <!-- Stock -->
     <section id="tab-stock" class="tab-panel">
       <div class="section-intro">
-        <div>
-          <h2>Live Stock</h2>
-          <p>Grouped by product heading — each batch, expiry, price, and bill origin is tracked separately.</p>
-        </div>
+        <h2>Stock</h2>
         <div class="toolbar-group">
-          <button class="btn btn-sm btn-soft" id="btnSnapShare">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98"/></svg>
-            Share Snapshot
-          </button>
+          <button class="btn btn-sm btn-soft" id="btnSnapShare">Share</button>
           <button class="btn btn-sm" id="btnSnapHtml">HTML</button>
           <button class="btn btn-sm" id="btnSnapPdf">PDF</button>
           <button class="btn btn-sm" id="btnSnapCsv">CSV</button>
@@ -240,54 +176,52 @@
       </div>
 
       <div class="card">
-        <div class="toolbar">
-          <div class="toolbar-group" style="flex:1">
+        <div class="filter-bar">
+          <label class="field">Search
             <div class="search-wrap">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <input id="stockSearch" placeholder="Search product, batch, company, stockist...">
+              <input id="stockSearch" placeholder="Product, batch, company...">
             </div>
-            <select id="stockStockistFilter" style="max-width:210px"><option value="">All Stockists</option></select>
-            <label class="small" style="display:flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;color:var(--text-secondary);font-weight:600">
-              <input type="checkbox" id="stockShowZero" style="width:16px;min-height:16px;accent-color:var(--brand)"> Show 0-stock
-            </label>
-          </div>
+          </label>
+          <label class="field">Stockist
+            <select id="stockStockistFilter"><option value="">All Stockists</option></select>
+          </label>
+          <label class="check-line">
+            <input type="checkbox" id="stockShowZero"> Show 0-stock
+          </label>
         </div>
         <div class="stats-row" id="stockStats"></div>
         <div id="inventoryList"></div>
       </div>
     </section>
 
-    <!-- ============ TAB 3: NEW BILL (Stockist -> Party Estimated Bill) ============ -->
+    <!-- New Bill -->
     <section id="tab-newbill" class="tab-panel">
       <div class="section-intro">
-        <div>
-          <h2>Create Estimated Bill</h2>
-          <p>Stockist &rarr; Party: choose lots (soonest expiry first), set Bonus %, MRP, PTR, and generate PDF.</p>
-        </div>
-        <span class="badge badge-teal">Title: ESTIMATED BILL</span>
+        <h2>New Bill</h2>
       </div>
 
       <div class="card">
         <div class="grid grid-4" style="margin-bottom:14px">
-          <label class="field">Stockist (Supplying Stock) *
-            <select id="nbStockist"><option value="">Select Stockist...</option></select>
+          <label class="field">Stockist *
+            <select id="nbStockist"><option value="">Select stockist...</option></select>
           </label>
-          <label class="field">Party Name (Buyer) *
-            <input id="nbParty" list="dlParties" placeholder="Party name (auto-creates if new)">
+          <label class="field">Party *
+            <input id="nbParty" list="dlParties" placeholder="Party name">
           </label>
-          <label class="field">Clinic / Business
+          <label class="field">Clinic / Firm
             <input id="nbClinic" placeholder="Optional">
           </label>
-          <label class="field">Party Phone (for WhatsApp)
-            <input id="nbPhone" placeholder="e.g. 9876543210">
+          <label class="field">Phone
+            <input id="nbPhone" placeholder="WhatsApp number">
           </label>
-          <label class="field">Bill Date
+          <label class="field">Date
             <input id="nbDate" type="date">
           </label>
-          <label class="field">First Payment Now (&#8377;)
+          <label class="field">Paid (&#8377;)
             <input id="nbPaid" type="number" step="0.01" min="0" value="0">
           </label>
-          <label class="field">Payment Method
+          <label class="field">Method
             <select id="nbPayMethod">
               <option value="Cash">Cash</option>
               <option value="UPI">UPI</option>
@@ -297,156 +231,122 @@
             </select>
           </label>
           <label class="field">Notes
-            <input id="nbNotes" placeholder="Optional delivery/payment note">
+            <input id="nbNotes" placeholder="Optional">
           </label>
         </div>
 
         <div class="toolbar">
-          <strong>Bill Line Items</strong>
-          <button class="btn btn-sm btn-soft" id="btnAddBillLine" disabled>+ Add Item Row</button>
+          <strong>Items</strong>
+          <button class="btn btn-sm btn-soft" id="btnAddBillLine" disabled>+ Add Item</button>
         </div>
-        <div class="tbl-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th style="min-width:240px">Product / Batch / Expiry / Avail</th>
-                <th class="num">Qty</th>
-                <th class="num">Bonus%</th>
-                <th class="num">MRP (&#8377;)</th>
-                <th class="num">PTR (&#8377;)</th>
-                <th class="num">Disc%</th>
-                <th class="num">GST%</th>
-                <th class="num">Amount</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody id="nbItemsBody"></tbody>
-          </table>
-        </div>
+        <div id="nbItemsList" class="item-cards"></div>
 
-        <div style="margin-top:16px;display:flex;justify-content:space-between;align-items:flex-end;gap:14px;flex-wrap:wrap">
-          <div class="muted">Bonus% deducts from (Qty &times; PTR) before Discount &amp; GST. Stock deducts from the exact lot.</div>
-          <div class="totals-box" style="width:100%">
-            <div class="row"><span>Subtotal (Qty &times; PTR)</span><strong id="nbSubtotal">&#8377;0.00</strong></div>
-            <div class="row"><span>Bonus Adjustment</span><span id="nbBonus" style="color:var(--green)">- &#8377;0.00</span></div>
+        <div style="margin-top:14px">
+          <div class="totals-box">
+            <div class="row"><span>Subtotal</span><strong id="nbSubtotal">&#8377;0.00</strong></div>
+            <div class="row"><span>Bonus</span><span id="nbBonus" style="color:var(--green)">- &#8377;0.00</span></div>
             <div class="row"><span>Discount</span><span id="nbDiscount">- &#8377;0.00</span></div>
-            <div class="row"><span>GST / Tax</span><span id="nbTax">&#8377;0.00</span></div>
-            <div class="row grand"><span>Net Payable</span><span id="nbNet">&#8377;0.00</span></div>
+            <div class="row"><span>GST</span><span id="nbTax">&#8377;0.00</span></div>
+            <div class="row grand"><span>Total</span><span id="nbNet">&#8377;0.00</span></div>
           </div>
         </div>
         <div style="display:flex;justify-content:flex-end;margin-top:14px">
-          <button class="btn btn-primary btn-lg" id="btnCreateBill">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>
-            Generate Estimated Bill PDF
-          </button>
+          <button class="btn btn-primary btn-lg" id="btnCreateBill">Create Bill</button>
         </div>
       </div>
     </section>
 
-    <!-- ============ TAB 4: STOCKIST-WISE SALE REGISTER ============ -->
+    <!-- Register -->
     <section id="tab-register" class="tab-panel">
       <div class="section-intro">
-        <div>
-          <h2>Sale Register</h2>
-          <p>Stockist-wise sales, Party payment installments, bill revisions, and WhatsApp sharing.</p>
-        </div>
-        <button class="btn btn-sm" id="btnRegCsv">Export CSV</button>
+        <h2>Register</h2>
+        <button class="btn btn-sm" id="btnRegCsv">CSV</button>
       </div>
 
       <div class="card">
-        <div class="toolbar">
-          <div class="toolbar-group" style="flex:1">
-            <select id="regStockist" style="max-width:170px"><option value="">All Stockists</option></select>
-            <select id="regParty" style="max-width:170px"><option value="">All Parties</option></select>
-            <select id="regStatus" style="max-width:140px">
-              <option value="">All Status</option>
+        <div class="filter-bar reg-filters">
+          <label class="field">Stockist
+            <select id="regStockist"><option value="">All Stockists</option></select>
+          </label>
+          <label class="field">Party
+            <select id="regParty"><option value="">All Parties</option></select>
+          </label>
+          <label class="field">Status
+            <select id="regStatus">
+              <option value="">All</option>
               <option value="UNPAID">Unpaid</option>
               <option value="PARTIAL">Partial</option>
               <option value="PAID">Paid</option>
               <option value="VOID">Void</option>
             </select>
-            <input type="date" id="regFrom" style="max-width:150px" title="From Date">
-            <input type="date" id="regTo" style="max-width:150px" title="To Date">
-            <input id="regSearch" placeholder="Bill # / Party..." style="max-width:180px">
-            <button class="btn btn-sm btn-primary" id="btnRegRefresh">Apply</button>
-          </div>
+          </label>
+          <label class="field">From
+            <input type="date" id="regFrom">
+          </label>
+          <label class="field">To
+            <input type="date" id="regTo">
+          </label>
+          <label class="field">Search
+            <div class="inline-add">
+              <input id="regSearch" placeholder="Bill # or party">
+              <button class="btn btn-primary" id="btnRegRefresh">Apply</button>
+            </div>
+          </label>
         </div>
         <div class="stats-row" id="regStats"></div>
-        <div class="tbl-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Bill No.</th>
-                <th>Date</th>
-                <th>Stockist</th>
-                <th>Party</th>
-                <th class="num">Items</th>
-                <th class="num">Net Total</th>
-                <th class="num">Paid</th>
-                <th class="num">Due</th>
-                <th>Status</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody id="regBody"></tbody>
-          </table>
-        </div>
+        <div id="regList" class="stack-list"></div>
       </div>
     </section>
 
-    <!-- ============ TAB 5: SETTINGS, TEAM & SYNC ============ -->
+    <!-- Settings -->
     <section id="tab-settings" class="tab-panel">
       <div class="section-intro">
-        <div>
-          <h2>Settings, Team &amp; Cloud Sync</h2>
-          <p>Manage your workspace account, invite staff, bill header, Drive sync, and AI safeguards.</p>
-        </div>
+        <h2>Settings</h2>
         <button class="btn btn-sm btn-danger" id="btnSignOut">Sign Out</button>
       </div>
 
       <div class="card">
         <h2 class="card-title">
-          <span>Workspace &amp; Team Access <span class="badge badge-teal" id="teamRoleBadge">OWNER</span></span>
-          <a class="btn btn-sm btn-soft" href="/shared">Open View-Only Sharing Page &rarr;</a>
+          <span>Account</span>
+          <a class="btn btn-sm btn-soft" href="/shared">Shared Page &rarr;</a>
         </h2>
-        <div id="teamBox" class="muted">Loading...</div>
+        <div id="accountBox" class="muted">Loading...</div>
       </div>
 
       <div class="card">
-        <h2 class="card-title">Business Details <span class="muted" style="font-weight:500">Printed on Estimated Bills</span></h2>
+        <h2 class="card-title">Business Details</h2>
         <div class="grid grid-2" style="margin-bottom:14px">
-          <label class="field">Business / Header Name
-            <input id="setBizName" placeholder="Your firm name">
+          <label class="field">Name
+            <input id="setBizName" placeholder="Firm name">
           </label>
-          <label class="field">Phone Number
-            <input id="setBizPhone" placeholder="Contact phone">
+          <label class="field">Phone
+            <input id="setBizPhone" placeholder="Phone number">
           </label>
           <label class="field">Address
-            <input id="setBizAddr" placeholder="Shop / Office address">
+            <input id="setBizAddr" placeholder="Address">
           </label>
-          <label class="field">Estimated Bill Footer Note
+          <label class="field">Bill Footer
             <input id="setFooter">
           </label>
         </div>
-        <button class="btn btn-primary" id="btnSaveSettings">Save Business Details</button>
+        <button class="btn btn-primary" id="btnSaveSettings">Save</button>
       </div>
 
       <div class="card">
         <h2 class="card-title">
-          <span>Google Drive Storage &amp; Sync</span>
-          <button class="btn btn-sm btn-primary" id="btnSyncNowSettings">Sync &amp; Compact Now</button>
+          <span>Google Drive</span>
+          <button class="btn btn-sm btn-primary" id="btnSyncNowSettings">Sync Now</button>
         </h2>
         <div id="syncStatusBox" class="muted">Loading...</div>
       </div>
 
       <div class="card">
-        <h2 class="card-title">AI Extractor Status &amp; Cost Safeguards</h2>
+        <h2 class="card-title">AI</h2>
         <div id="aiStatusBox" class="muted">Loading...</div>
       </div>
     </section>
   </main>
 
-  <!-- Bottom mobile nav -->
   <nav class="bottom-nav" aria-label="Mobile navigation">
     <button class="active" data-tab="intake">
       <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg></span>
@@ -470,7 +370,6 @@
     </button>
   </nav>
 
-  <!-- Shared Modal -->
   <div class="modal-backdrop" id="modalBackdrop">
     <div class="modal modal-wide">
       <div class="modal-head">
@@ -481,19 +380,17 @@
     </div>
   </div>
 
-  <!-- One-Click Google Sign In -->
   <div class="modal-backdrop" id="lockOverlay">
     <div class="modal lock-card" id="lockCard">
       <div class="lock-icon">
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
       </div>
-      <h2 style="margin:0 0 6px;font-size:21px;font-weight:800;letter-spacing:-0.025em">Inventory Manager</h2>
-      <p class="muted" style="margin:0 0 20px">Sign in with Google to open your own private Google Drive inventory &amp; billing workspace.</p>
+      <h2 style="margin:0 0 6px;font-size:20px;font-weight:800">Inventory Manager</h2>
+      <p class="muted" style="margin:0 0 18px">Sign in to access your Google Drive stock and bills.</p>
       <a href="/api/auth/google/start?next=/" id="btnGoogleLogin" class="btn btn-lg" style="width:100%;border-color:#cbd5e1;font-size:14.5px;min-height:48px">
         <svg width="20" height="20" viewBox="0 0 24 24"><path fill="#4285F4" d="M23.5 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.46a5.52 5.52 0 0 1-2.4 3.62v3h3.88c2.27-2.09 3.56-5.17 3.56-8.83Z"/><path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.94-2.9l-3.88-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.27v3.1A12 12 0 0 0 12 24Z"/><path fill="#FBBC05" d="M5.28 14.3A7.2 7.2 0 0 1 4.9 12c0-.8.14-1.57.38-2.3V6.6H1.27A12 12 0 0 0 0 12c0 1.94.46 3.77 1.27 5.4l4.01-3.1Z"/><path fill="#EA4335" d="M12 4.75c1.76 0 3.34.6 4.58 1.8l3.44-3.44A11.95 11.95 0 0 0 12 0 12 12 0 0 0 1.27 6.6l4.01 3.1C6.23 6.86 8.88 4.75 12 4.75Z"/></svg>
         Continue with Google
       </a>
-      <div class="small muted" style="margin-top:14px">Uses only its own <code>inventory-manager</code> folder in your Drive.</div>
       <div id="lockErr" class="small" style="color:var(--red);margin-top:10px;font-weight:600"></div>
     </div>
   </div>
@@ -504,6 +401,6 @@
   <datalist id="dlProducts"></datalist>
 
   <div class="toast" id="toast"></div>
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

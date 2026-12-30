@@ -1,4 +1,4 @@
-"""Multi-tenant FastAPI backend (Company -> Stockist -> Party, zero SQLite, Google Drive storage)."""
+"""FastAPI backend for Inventory Manager."""
 from __future__ import annotations
 
 import hashlib
@@ -23,7 +23,6 @@ from .ai_extractor import extract_bill_from_images
 from .auth import (
     SESSION_COOKIE,
     SESSION_MAX_AGE,
-    AuthRegistry,
     create_session_token,
     get_session_refresh_token,
     verify_session_token,
@@ -60,7 +59,6 @@ from .store import (
 )
 
 STATIC_DIR = BASE_DIR / "static"
-auth_registry = AuthRegistry(drive=tenant_manager.drive, write_through=SYNC_WRITE_THROUGH)
 sharing_registry = SharingRegistry(master_drive=tenant_manager.drive)
 OAUTH_STATE_COOKIE = "inv_oauth_state"
 
@@ -120,7 +118,6 @@ def _owner_store_for_viewer(owner_id: str, viewer_email: str) -> tuple[Inventory
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    auth_registry.ensure_loaded()
     try:
         yield
     finally:
@@ -367,7 +364,7 @@ def _promote_staged_images(
     return promoted
 
 
-# ---------- Multi-User Auth & Workspace Team ----------
+# ---------- Auth ----------
 
 @app.get("/api/auth/status")
 def auth_status(request: Request) -> dict[str, Any]:
@@ -511,50 +508,28 @@ def auth_logout(response: Response) -> dict[str, Any]:
     return {"ok": True}
 
 
-@app.get("/api/team")
-def api_get_team(request: Request) -> dict[str, Any]:
-    user = _current_user(request)
-    tenant = auth_registry.get_tenant(user["tid"]) or {"tenant_id": user["tid"], "name": "Workspace", "invite_code": ""}
-    members = auth_registry.get_team_members(user["tid"])
-    return {
-        "tenant_id": user["tid"],
-        "workspace_name": tenant.get("name", ""),
-        "invite_code": tenant.get("invite_code", "") if user.get("role") == "OWNER" else "",
-        "role": user.get("role", "OWNER"),
-        "members": members,
-    }
-
-
-@app.post("/api/team/invite/regenerate")
-def api_regen_invite(request: Request) -> dict[str, str]:
-    user = _current_user(request)
-    if user.get("role") != "OWNER":
-        raise HTTPException(status_code=403, detail="Only the workspace owner can regenerate the invite code.")
-    return {"invite_code": auth_registry.regenerate_invite_code(user["tid"])}
-
-
 # ---------- Health & Sync ----------
 
 @app.get("/api/health")
 def health(request: Request) -> dict[str, Any]:
     sess = _get_session(request)
-    # Public health ping stays lightweight & never leaks private tenant stats when unauthenticated
     if sess is None and _auth_required():
         return {
             "status": "ok",
             "runtime": "vercel-serverless" if IS_VERCEL else "standard",
             "sync_write_through": SYNC_WRITE_THROUGH,
-            "multi_tenant": True,
             "gdrive_connected": tenant_manager.drive is not None,
         }
-    st = tenant_manager.get_store(sess["tid"] if sess else "default")
+    try:
+        st = _resolve_store_for_session(sess) if sess else tenant_manager.get_store("default")
+    except HTTPException:
+        return {"status": "ok", "runtime": "vercel-serverless" if IS_VERCEL else "standard", "needs_reauth": True}
     ai_stats = st.get_ai_spend_summary()
     bills_summary = st.list_sale_bills()["summary"]
     return {
         "status": "ok",
         "runtime": "vercel-serverless" if IS_VERCEL else "standard",
         "sync_write_through": SYNC_WRITE_THROUGH,
-        "multi_tenant": True,
         "storage": st.get_sync_status(),
         "ai": {
             "gemini_configured": bool(GEMINI_API_KEY),
@@ -837,7 +812,6 @@ def api_sale_pdf(request: Request, bill_id: int) -> FileResponse:
         raise HTTPException(status_code=404, detail="Estimated Bill not found")
     rel = (bill.get("pdf_rel_path") or f"{bill['bill_number']}.pdf").replace("\\", "/")
     pdf_path = st.bills_dir / rel
-    # Always re-render fresh if missing so Payment Ledger & latest Rev# appear accurately!
     settings = st.get_settings()
     pdf_path = generate_estimated_bill_pdf(bill, settings, out_path=pdf_path)
     return FileResponse(
@@ -941,7 +915,7 @@ def api_sharing_available(request: Request) -> dict[str, Any]:
     }
 
 
-# Strictly READ-ONLY endpoints (GET only — zero mutating routes exist under /api/shared/*)
+# Read-only endpoints (GET only)
 
 @app.get("/api/shared/{owner_id}/meta")
 def api_shared_meta(request: Request, owner_id: str) -> dict[str, Any]:
@@ -1061,7 +1035,7 @@ def privacy_page() -> HTMLResponse:
         <style>body{font-family:system-ui,sans-serif;max-width:680px;margin:40px auto;padding:0 16px;line-height:1.6;color:#0f172a}</style>
         </head><body><h1>Privacy Policy — Inventory Manager</h1>
         <p>This is a multi-workspace inventory and billing web application (Company &rarr; Stockist &rarr; Party).</p>
-        <p>Each workspace's data is isolated separately. Google Drive access uses the restricted <code>drive.file</code> scope solely to store and retrieve inventory records, bill photos, and Estimated Bill PDFs created by this app inside the configured Google Drive folder. No data is sold or shared with third parties.</p>
+        <p>Each user's data is isolated in their own Google Drive. This app requests the <code>drive.file</code> scope only to read and write stock records, bill photos, and Estimated Bill PDFs it creates inside its own folder. No data is sold or shared with third parties.</p>
         <p>Invoice photos submitted for OCR extraction are sent to the configured AI provider (Google Gemini API) solely to extract structured line items for review.</p>
         </body></html>"""
     )
