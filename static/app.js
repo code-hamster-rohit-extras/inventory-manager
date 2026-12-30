@@ -726,14 +726,14 @@
     const groups = await api(`/api/inventory?${params}`);
     state.inventoryGroups = groups;
 
-    const totalLots = groups.reduce((s, g) => s + g.variant_count, 0);
-    const totalUnits = groups.reduce((s, g) => s + Number(g.total_available_qty || 0), 0);
-    const totalVal = groups.reduce((s, g) => s + Number(g.total_stock_value || 0), 0);
+    const sellableUnits = groups.reduce((s, g) => s + Number(g.sellable_qty ?? g.total_available_qty ?? 0), 0);
+    const sellableVal = groups.reduce((s, g) => s + Number(g.sellable_stock_value ?? g.total_stock_value ?? 0), 0);
+    const expiredVal = groups.reduce((s, g) => s + Number(g.expired_stock_value || 0), 0);
     $("stockStats").innerHTML = `
       <div class="stat-card"><small>Products</small><strong>${groups.length}</strong></div>
-      <div class="stat-card"><small>Lots</small><strong>${totalLots}</strong></div>
-      <div class="stat-card"><small>Units</small><strong>${fmtQty(totalUnits)}</strong></div>
-      <div class="stat-card"><small>Value</small><strong>${money(totalVal)}</strong></div>
+      <div class="stat-card"><small>Sellable Units</small><strong>${fmtQty(sellableUnits)}</strong></div>
+      <div class="stat-card"><small>Sellable Value</small><strong>${money(sellableVal)}</strong></div>
+      <div class="stat-card"><small>Expired Value</small><strong style="color:${expiredVal > 0 ? "var(--red)" : "var(--text)"}">${money(expiredVal)}</strong></div>
     `;
 
     const list = $("inventoryList");
@@ -772,7 +772,7 @@
               <div class="record-card-meta">
                 <div class="rc-kv"><small>Stockist</small><span>${esc(l.stockist_name)}</span></div>
                 <div class="rc-kv"><small>Batch</small><span class="mono"><strong>${esc(l.batch_no || "-")}</strong></span></div>
-                <div class="rc-kv"><small>Expiry</small><span>${esc(l.expiry_norm || l.expiry_raw || "-")} <span class="badge badge-${l.expiry_status.toLowerCase()}">${esc(l.expiry_status.replace("_", " "))}</span></span></div>
+                <div class="rc-kv"><small>Expiry</small><span>${esc(l.expiry_norm || l.expiry_raw || "-")} <span class="badge badge-${l.expiry_status.toLowerCase()}">${esc(l.expiry_status.replace("_", " "))}</span>${l.is_disposed ? ` <span class="badge badge-void">WRITTEN OFF</span>` : ""}</span></div>
                 <div class="rc-kv"><small>Available</small><strong>${fmtQty(l.available_qty)}</strong></div>
                 <div class="rc-kv"><small>Buy Rate</small><span>${money(l.purchase_rate)}</span></div>
                 <div class="rc-kv"><small>MRP</small><span>${money(l.mrp)}</span></div>
@@ -782,6 +782,7 @@
               <div class="record-card-actions">
                 <button class="btn btn-sm btn-soft" data-trace="${l.lot_id}">Trace</button>
                 <button class="btn btn-sm" data-editlot="${l.lot_id}">Edit</button>
+                ${l.expiry_status === "EXPIRED" && l.available_qty > 0 ? `<button class="btn btn-sm btn-danger" data-wolot="${l.lot_id}">Write Off</button>` : ""}
               </div>
             </div>`).join("")}
         </div>
@@ -798,6 +799,15 @@
         for (const g of state.inventoryGroups) {
           const lot = g.lots.find((x) => Number(x.lot_id) === lid);
           if (lot) { openEditLotModal(lot, g.canonical_name); break; }
+        }
+      })
+    );
+    list.querySelectorAll("[data-wolot]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const lid = Number(b.dataset.wolot);
+        for (const g of state.inventoryGroups) {
+          const lot = g.lots.find((x) => Number(x.lot_id) === lid);
+          if (lot) { openEditLotModal(lot, g.canonical_name, true); break; }
         }
       })
     );
@@ -855,7 +865,38 @@
     `);
   }
 
-  function openEditLotModal(lot, productName) {
+  function openEditLotModal(lot, productName, focusWriteOff = false) {
+    const defaultReason = lot.expiry_status === "EXPIRED" ? "EXPIRED" : "DAMAGED";
+    const woSection = lot.available_qty > 0 ? `
+      <div class="sec-block" id="woSection">
+        <h3><span>Remove / Write Off Stock</span><span class="badge badge-void">No Hard Delete</span></h3>
+        <div class="banner banner-warn">
+          Batch <strong class="mono">${esc(lot.batch_no || "-")}</strong> &bull; Exp <strong>${esc(lot.expiry_norm || "-")}</strong> &bull; ${esc(lot.stockist_name)} &bull; Avail: <strong>${fmtQty(lot.available_qty)}</strong> &bull; Loss: <strong id="woLossVal">${money(lot.available_qty * lot.purchase_rate)}</strong>
+        </div>
+        <div class="grid grid-2">
+          <label class="field">Reason Category *
+            <select id="woCode">
+              <option value="EXPIRED" ${defaultReason === "EXPIRED" ? "selected" : ""}>Expired</option>
+              <option value="DAMAGED" ${defaultReason === "DAMAGED" ? "selected" : ""}>Damaged</option>
+              <option value="RETURNED_TO_SUPPLIER">Returned to Supplier</option>
+              <option value="WRONG_ENTRY">Wrong Entry</option>
+              <option value="THEFT_LOSS">Lost / Missing</option>
+              <option value="SAMPLE">Sample</option>
+              <option value="OTHER">Other</option>
+            </select>
+          </label>
+          <label class="field">Qty to Remove *
+            <input id="woQty" type="number" step="0.01" min="0.01" max="${esc(lot.available_qty)}" value="${esc(lot.available_qty)}">
+          </label>
+          <label class="field span-full">Reason Note *
+            <input id="woReason" placeholder="Why is this batch being removed?">
+          </label>
+        </div>
+        <div style="display:flex;justify-content:flex-end;margin-top:10px">
+          <button class="btn btn-danger btn-sm" id="btnDoWriteOff">Write Off Stock</button>
+        </div>
+      </div>` : `<div class="sec-block"><div class="small muted">Available qty is 0. Historical record is kept for audit and traceability.</div></div>`;
+
     openModal(`Edit Stock — ${productName}`, `
       <div class="grid grid-2">
         <label class="field span-full">Product *
@@ -886,6 +927,7 @@
         <button class="btn" id="btnElCancel">Cancel</button>
         <button class="btn btn-primary" id="btnElSave">Save</button>
       </div>
+      ${woSection}
     `);
     populateCombo($("elStkSel"), $("elStk"), (state.meta.stockists || []).map((s) => s.name), lot.stockist_name || "", "Select stockist...", "+ New stockist...");
     populateCombo($("elCompSel"), $("elComp"), (state.meta.companies || []).map((c) => c.name), lot.company_name || "", "Select company...", "+ New company...");
@@ -893,6 +935,34 @@
     wireCombo($("elStkSel"), $("elStk"));
     wireCombo($("elCompSel"), $("elComp"), () => populateProductCombo($("elProdSel"), $("elProd"), readCombo($("elProdSel"), $("elProd")), readCombo($("elCompSel"), $("elComp"))));
     wireCombo($("elProdSel"), $("elProd"));
+
+    $("woQty")?.addEventListener("input", () => {
+      const q = Math.max(Number($("woQty").value || 0), 0);
+      $("woLossVal").textContent = money(q * Number(lot.purchase_rate || 0));
+    });
+    $("btnDoWriteOff")?.addEventListener("click", async () => {
+      const reason = $("woReason").value.trim();
+      const qty = Number($("woQty").value || 0);
+      const code = $("woCode").value;
+      if (!reason) return toast("Enter a reason note.", true);
+      if (qty <= 0 || qty > lot.available_qty) return toast("Enter valid qty to remove.", true);
+      const loss = money(qty * Number(lot.purchase_rate || 0));
+      if (!confirm(`Write off ${fmtQty(qty)} unit(s) of ${productName} (${code}, loss ${loss})?\n\nThis logs an audit entry and keeps bill history intact.`)) return;
+      try {
+        await api(`/api/lots/${lot.lot_id}/write-off`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ qty, reason_code: code, reason }),
+        });
+        toast("Stock written off");
+        closeModal();
+        await Promise.all([loadMeta(), loadInventory(), loadHomeKpis()]);
+        if ($("tab-analytics").classList.contains("active")) loadAnalytics();
+      } catch (err) { toast(err.message, true); }
+    });
+    if (focusWriteOff && $("woSection")) {
+      setTimeout(() => $("woSection").scrollIntoView({ behavior: "smooth", block: "center" }), 60);
+    }
 
     $("btnElCancel").addEventListener("click", closeModal);
     $("btnElSave").addEventListener("click", async () => {
@@ -970,10 +1040,10 @@
     $("btnAddBillLine").disabled = !stockistId;
     recalcBillTotals();
     if (!stockistId) return;
-    const groups = await api(`/api/inventory?stockist_id=${stockistId}`);
+    const groups = await api(`/api/inventory?stockist_id=${stockistId}&exclude_expired=true`);
     groups.forEach((g) => g.lots.forEach((l) => state.stockistLots.push({ ...l, product_name: g.canonical_name })));
     if (state.stockistLots.length) addBillLine();
-    else toast("No stock for this stockist.", true);
+    else toast("No unexpired stock for this stockist.", true);
   }
 
   function buildLotOptionsHtml(lots, selectedLotId = null) {
@@ -1538,8 +1608,8 @@
             <span class="badge ${item.status === "OUT" ? "badge-expired" : "badge-near_expiry"}">${item.status === "OUT" ? "OUT" : "LOW"}</span>
           </div>
           <div class="record-card-meta">
-            <div class="rc-kv"><small>Qty Left</small><strong>${fmtQty(item.available_qty)}</strong></div>
-            <div class="rc-kv"><small>Lots</small><span>${item.lots_count}</span></div>
+            <div class="rc-kv"><small>Sellable Qty</small><strong>${fmtQty(item.available_qty)}</strong></div>
+            <div class="rc-kv"><small>Expired Qty</small><span style="color:${item.expired_qty > 0 ? "var(--red)" : "inherit"}">${fmtQty(item.expired_qty || 0)}</span></div>
             <div class="rc-kv"><small>Sold (90d)</small><span>${fmtQty(item.sold_90d)}</span></div>
             <div class="rc-kv"><small>Est. Days Left</small><span>${item.days_left !== null ? item.days_left + "d" : "—"}</span></div>
           </div>
@@ -1571,12 +1641,47 @@
           </div>
           <div class="record-card-actions">
             <button class="btn btn-sm btn-soft" data-antrace="${l.lot_id}">Trace</button>
+            <button class="btn btn-sm btn-danger" data-anwo="${l.lot_id}">Write Off</button>
           </div>
         </div>`).join("")
       : `<div class="muted">No lots expiring within this window.</div>`;
     $("anExpiryList").querySelectorAll("[data-antrace]").forEach((btn) =>
       btn.addEventListener("click", () => openTraceModal(btn.dataset.antrace))
     );
+    $("anExpiryList").querySelectorAll("[data-anwo]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const t = await api(`/api/lots/${btn.dataset.anwo}/trace`);
+        const lotObj = { ...t.lot, stockist_name: t.origin_document.stockist_name, company_name: t.origin_document.company_name };
+        openEditLotModal(lotObj, t.lot.product_name, true);
+      })
+    );
+
+    const wos = data.write_offs || [];
+    const woReasons = data.write_off_by_reason || [];
+    $("anWoBadge").textContent = String(s.write_off_count || 0);
+    $("anWriteOffStats").innerHTML = `
+      <div class="stat-card"><small>Entries</small><strong>${s.write_off_count || 0}</strong></div>
+      <div class="stat-card"><small>Qty Removed</small><strong>${fmtQty(s.write_off_qty || 0)}</strong></div>
+      <div class="stat-card"><small>Loss Value</small><strong style="color:${(s.write_off_value || 0) > 0 ? "var(--red)" : "var(--text)"}">${money(s.write_off_value || 0)}</strong></div>
+      <div class="stat-card"><small>Top Reason</small><strong style="font-size:14px">${woReasons.length ? esc(woReasons[0].reason_code) : "—"}</strong></div>
+    `;
+    $("anWriteOffList").innerHTML = wos.length
+      ? wos.map((w) => `
+        <div class="record-card">
+          <div class="record-card-top">
+            <div>
+              <div class="record-card-title">${esc(w.product_name)}</div>
+              <div class="small muted mono">${esc(w.batch_no || "-")} &bull; ${esc((w.created_at || "").slice(0, 10))}</div>
+            </div>
+            <span class="badge badge-void">${esc(w.reason_code)}</span>
+          </div>
+          <div class="record-card-meta">
+            <div class="rc-kv"><small>Qty</small><strong>-${fmtQty(w.qty)}</strong></div>
+            <div class="rc-kv"><small>Loss</small><strong style="color:var(--red)">${money(w.loss_value)}</strong></div>
+            <div class="rc-kv"><small>Reason</small><span class="small">${esc(w.reason)}</span></div>
+          </div>
+        </div>`).join("")
+      : `<div class="muted">No write-offs yet.</div>`;
 
     $("anDuePartiesBadge").textContent = String((data.top_due_parties || []).length);
     $("anDuePartiesList").innerHTML = (data.top_due_parties || []).length

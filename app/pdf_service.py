@@ -306,8 +306,9 @@ def generate_inventory_snapshot_pdf(
 def generate_inventory_snapshot_html(
     groups: list[dict[str, Any]], settings: dict[str, str], stockist_label: str = "All Stockists"
 ) -> str:
-    total_units = sum(float(g["total_available_qty"]) for g in groups)
-    total_value = sum(float(g["total_stock_value"]) for g in groups)
+    sellable_units = sum(float(g.get("sellable_qty", g["total_available_qty"])) for g in groups)
+    sellable_value = sum(float(g.get("sellable_stock_value", g["total_stock_value"])) for g in groups)
+    expired_value = sum(float(g.get("expired_stock_value", 0.0)) for g in groups)
     blocks: list[str] = []
     for grp in groups:
         lot_rows = []
@@ -378,8 +379,9 @@ th{{color:#475569;font-size:11px;text-transform:uppercase}}
 <div class="meta">Scope: {html.escape(stockist_label)} &bull; Read-only snapshot generated {datetime.now().strftime('%Y-%m-%d %H:%M')}</div></header>
 <div class="stats">
   <div class="stat"><small>Products</small><strong>{len(groups)}</strong></div>
-  <div class="stat"><small>Total Available Units</small><strong>{_qty(total_units)}</strong></div>
-  <div class="stat"><small>Stock Value (at Buy Rate)</small><strong>Rs. {total_value:,.2f}</strong></div>
+  <div class="stat"><small>Sellable Units</small><strong>{_qty(sellable_units)}</strong></div>
+  <div class="stat"><small>Sellable Value</small><strong>Rs. {sellable_value:,.2f}</strong></div>
+  <div class="stat"><small>Expired Value</small><strong>Rs. {expired_value:,.2f}</strong></div>
 </div>
 {''.join(blocks) or '<p>No stock available.</p>'}
 </div></body></html>"""

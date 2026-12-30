@@ -272,6 +272,12 @@ class AdjustStockIn(BaseModel):
     reason: str
 
 
+class WriteOffLotIn(BaseModel):
+    qty: float | None = None
+    reason_code: str
+    reason: str
+
+
 class UpdateLotIn(BaseModel):
     product_name: str | None = None
     stockist_name: str | None = None
@@ -901,8 +907,14 @@ def api_inventory(
     stockist_id: int | None = Query(default=None),
     search: str = Query(default=""),
     include_zero: bool = Query(default=False),
+    exclude_expired: bool = Query(default=False),
 ) -> list[dict[str, Any]]:
-    return _current_store(request).list_grouped_inventory(stockist_id=stockist_id, search=search, include_zero=include_zero)
+    return _current_store(request).list_grouped_inventory(
+        stockist_id=stockist_id,
+        search=search,
+        include_zero=include_zero,
+        exclude_expired=exclude_expired,
+    )
 
 
 @app.get("/api/lots/{lot_id}/trace")
@@ -930,6 +942,18 @@ def api_update_lot(request: Request, lot_id: int, payload: UpdateLotIn) -> dict[
     actor = _current_user(request)["name"]
     try:
         res = st.modify_lot(lot_id, payload.model_dump(exclude_unset=True), actor=actor)
+        res["sync"] = st.get_sync_status()
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/lots/{lot_id}/write-off")
+def api_write_off_lot(request: Request, lot_id: int, payload: WriteOffLotIn) -> dict[str, Any]:
+    st = _current_store(request)
+    actor = _current_user(request)["name"]
+    try:
+        res = st.write_off_lot(lot_id, payload.qty, payload.reason_code, payload.reason, actor=actor)
         res["sync"] = st.get_sync_status()
         return res
     except ValueError as exc:

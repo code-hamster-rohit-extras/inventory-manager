@@ -97,7 +97,12 @@ def normalize_expiry(value: str | None) -> str:
     return s.upper()
 
 
-def expiry_status(expiry_norm: str) -> str:
+WRITE_OFF_REASONS = {
+    "EXPIRED", "DAMAGED", "RETURNED_TO_SUPPLIER", "THEFT_LOSS", "WRONG_ENTRY", "SAMPLE", "OTHER"
+}
+
+
+def expiry_status(expiry_norm: str, as_of: date | None = None) -> str:
     if not expiry_norm or not re.match(r"^\d{4}-\d{2}$", expiry_norm):
         return "UNKNOWN"
     try:
@@ -106,7 +111,7 @@ def expiry_status(expiry_norm: str) -> str:
             exp_date = date(yr, 12, 31)
         else:
             exp_date = date(yr, mo + 1, 1).fromordinal(date(yr, mo + 1, 1).toordinal() - 1)
-        days_left = (exp_date - date.today()).days
+        days_left = (exp_date - (as_of or date.today())).days
         if days_left < 0:
             return "EXPIRED"
         if days_left <= 90:
@@ -1720,7 +1725,11 @@ class InventoryStore:
             return out
 
     def list_grouped_inventory(
-        self, stockist_id: int | None = None, search: str = "", include_zero: bool = False
+        self,
+        stockist_id: int | None = None,
+        search: str = "",
+        include_zero: bool = False,
+        exclude_expired: bool = False,
     ) -> list[dict[str, Any]]:
         with self._lock:
             s = self._state
@@ -1746,6 +1755,10 @@ class InventoryStore:
                 avail = bal.get(int(l["lot_id"]), 0.0)
                 if not include_zero and avail <= 0:
                     continue
+                exp_stat = expiry_status(l.get("expiry_norm", ""))
+                is_exp = exp_stat == "EXPIRED"
+                if exclude_expired and is_exp:
+                    continue
                 prod = s["products"].get(str(l["product_id"]), {})
                 stk = s["stockists"].get(str(l["stockist_id"]), {})
                 sd = s["source_documents"].get(str(l["source_doc_id"]), {})
@@ -1768,14 +1781,24 @@ class InventoryStore:
                         "pack_size": l.get("pack_size") or prod.get("pack_size", ""),
                         "category": prod.get("category", ""),
                         "total_available_qty": 0.0,
+                        "sellable_qty": 0.0,
+                        "expired_qty": 0.0,
                         "variant_count": 0,
                         "total_stock_value": 0.0,
+                        "sellable_stock_value": 0.0,
+                        "expired_stock_value": 0.0,
                         "lots": [],
                     }
                 lot_val = round_money(avail * float(l.get("purchase_rate") or 0))
                 grouped[pid]["total_available_qty"] = round_qty(grouped[pid]["total_available_qty"] + avail)
                 grouped[pid]["variant_count"] += 1
                 grouped[pid]["total_stock_value"] = round_money(grouped[pid]["total_stock_value"] + lot_val)
+                if is_exp:
+                    grouped[pid]["expired_qty"] = round_qty(grouped[pid]["expired_qty"] + avail)
+                    grouped[pid]["expired_stock_value"] = round_money(grouped[pid]["expired_stock_value"] + lot_val)
+                else:
+                    grouped[pid]["sellable_qty"] = round_qty(grouped[pid]["sellable_qty"] + avail)
+                    grouped[pid]["sellable_stock_value"] = round_money(grouped[pid]["sellable_stock_value"] + lot_val)
                 grouped[pid]["lots"].append(
                     {
                         "lot_id": int(l["lot_id"]),
@@ -1792,7 +1815,7 @@ class InventoryStore:
                         "batch_no": l.get("batch_no", ""),
                         "expiry_raw": l.get("expiry_raw", ""),
                         "expiry_norm": l.get("expiry_norm", ""),
-                        "expiry_status": expiry_status(l.get("expiry_norm", "")),
+                        "expiry_status": exp_stat,
                         "purchase_rate": round_money(l.get("purchase_rate")),
                         "mrp": round_money(l.get("mrp")),
                         "sale_rate": round_money(l.get("sale_rate")),
@@ -1804,6 +1827,8 @@ class InventoryStore:
                         "free_qty": round_qty(l.get("free_qty")),
                         "available_qty": avail,
                         "stock_value": lot_val,
+                        "is_disposed": bool(l.get("is_disposed", False)) and avail <= 0,
+                        "disposal_reason_code": l.get("disposal_reason_code", ""),
                         "extra_fields": copy.deepcopy(l.get("extra_fields") or {}),
                         "created_at": l.get("created_at", ""),
                     }
@@ -2077,10 +2102,103 @@ class InventoryStore:
             )
             return {"lot_id": lot_id, "available_qty": new_avail, "changes": changes}
 
+    def write_off_lot(
+        self,
+        lot_id: int,
+        qty: float | None,
+        reason_code: str,
+        reason: str,
+        actor: str = "Owner",
+    ) -> dict[str, Any]:
+        """Soft write-off / disposal of exact lot stock with immutable audit trail (never hard-deletes)."""
+        code = (reason_code or "").strip().upper()
+        if code not in WRITE_OFF_REASONS:
+            raise ValueError(f"Invalid write-off reason code. Use one of: {', '.join(sorted(WRITE_OFF_REASONS))}.")
+        clean_reason = (reason or "").strip()
+        if not clean_reason:
+            raise ValueError("A reason note is required to remove or write off stock.")
+        with self._lock:
+            existing = self._state["stock_lots"].get(str(lot_id))
+            if not existing:
+                raise ValueError("Stock lot not found.")
+            avail = self._lot_available(lot_id)
+            if avail <= 0:
+                raise ValueError("This lot already has 0 available stock.")
+            remove_qty = avail if qty is None else round_qty(qty)
+            if remove_qty <= 0:
+                raise ValueError("Quantity to write off must be greater than zero.")
+            if remove_qty > avail:
+                raise ValueError(f"Cannot write off {remove_qty}; only {avail} available on this lot.")
+
+            unit_cost = round_money(existing.get("purchase_rate"))
+            loss_val = round_money(remove_qty * unit_cost)
+            new_avail = round_qty(avail - remove_qty)
+            now = utc_now_iso()
+
+            tc = {k: int(v) for k, v in self._state["counters"].items()}
+            tc["movement_id"] += 1
+            mv = {
+                "movement_id": tc["movement_id"],
+                "lot_id": lot_id,
+                "movement_type": "WRITE_OFF",
+                "qty_delta": -remove_qty,
+                "source_doc_id": None,
+                "sale_bill_id": None,
+                "reason_code": code,
+                "reason": f"[{code}] {clean_reason}",
+                "unit_cost": unit_cost,
+                "loss_value": loss_val,
+                "recorded_by": actor,
+                "created_at": now,
+            }
+
+            lot = copy.deepcopy(existing)
+            if new_avail <= 0:
+                lot["is_disposed"] = True
+                lot["disposal_reason_code"] = code
+                lot["disposed_at"] = now
+            mod_log = list(lot.get("modification_log") or [])
+            mod_log.append(
+                {
+                    "edited_at": now,
+                    "edited_by": actor,
+                    "reason": f"[{code}] {clean_reason}",
+                    "changes": [
+                        f"Write-off ({code}): {remove_qty} units removed (Qty {avail} -> {new_avail}, Loss Rs.{loss_val:,.2f})"
+                    ],
+                }
+            )
+            lot["modification_log"] = mod_log
+
+            self._record_event(
+                "lot_modified",
+                {
+                    "new_entities": [],
+                    "new_or_updated_products": [],
+                    "lot": lot,
+                    "movement": mv,
+                    "counters": {"movement_id": tc["movement_id"]},
+                },
+            )
+            return {
+                "lot_id": lot_id,
+                "removed_qty": remove_qty,
+                "available_qty": new_avail,
+                "reason_code": code,
+                "loss_value": loss_val,
+                "is_disposed": new_avail <= 0,
+            }
+
     # ---------- Bills: Create / Modify / Installment Payments / Void ----------
 
     def _validate_bill_items(
-        self, items: list[dict[str, Any]], stockist_id: int, available_map: dict[int, float], tc: dict[str, int]
+        self,
+        items: list[dict[str, Any]],
+        stockist_id: int,
+        available_map: dict[int, float],
+        tc: dict[str, int],
+        allow_expired_lot_ids: set[int] | None = None,
+        expiry_as_of: date | None = None,
     ) -> tuple[list[dict[str, Any]], float, float, float, float, float]:
         if not items:
             raise ValueError("Add at least one item to the Estimated Bill.")
@@ -2097,6 +2215,11 @@ class InventoryStore:
             prod = self._state["products"].get(str(lot["product_id"]), {})
             if int(lot["stockist_id"]) != stockist_id:
                 raise ValueError(f"Lot #{lot_id} ({prod.get('canonical_name', '')}) does not belong to selected stockist.")
+            if expiry_status(lot.get("expiry_norm", ""), as_of=expiry_as_of) == "EXPIRED":
+                if not (allow_expired_lot_ids and lot_id in allow_expired_lot_ids):
+                    raise ValueError(
+                        f"Cannot sell expired batch: {prod.get('canonical_name', '')} (Batch {lot.get('batch_no') or '-'}, Exp {lot.get('expiry_norm')}). Write it off from Stock instead."
+                    )
             avail = available_map.get(lot_id, 0.0)
             if qty > avail:
                 raise ValueError(
@@ -2302,8 +2425,18 @@ class InventoryStore:
                 lid = int(oi["lot_id"])
                 bal[lid] = round_qty(bal.get(lid, 0.0) + float(oi["qty"]))
 
+            existing_lot_ids = {int(oi["lot_id"]) for oi in old_items}
+            try:
+                old_bill_date = date.fromisoformat((old_bill.get("bill_date") or "")[:10])
+            except ValueError:
+                old_bill_date = None
             new_items, subtotal, bonus_total, discount_total, tax_total, net_total = self._validate_bill_items(
-                payload.get("items") or [], stockist_id, bal, tc
+                payload.get("items") or [],
+                stockist_id,
+                bal,
+                tc,
+                allow_expired_lot_ids=existing_lot_ids,
+                expiry_as_of=old_bill_date,
             )
             for ni in new_items:
                 ni["bill_id"] = bill_id
@@ -2817,12 +2950,13 @@ class InventoryStore:
                 # OUT / EDIT_OUT have negative qty_delta; returns have positive qty_delta
                 sold_90_by_prod[pid] = round_qty(sold_90_by_prod.get(pid, 0.0) - float(m.get("qty_delta") or 0.0))
 
-            # 3. Low / Out-of-stock products & Expiring / Expired lots
-            qty_by_prod: dict[int, float] = {}
+            # 3. Low / Out-of-stock (SELLABLE qty only — expired stock is NOT sellable!), Expiry & Write-offs
+            sellable_qty_by_prod: dict[int, float] = {}
+            expired_qty_by_prod: dict[int, float] = {}
             lots_by_prod: dict[int, int] = {}
             expiring: list[dict[str, Any]] = []
             expired_count = expiring_30_count = expiring_soon_count = 0
-            expiry_risk_value = 0.0
+            sellable_stock_value = expired_stock_value = expiry_risk_value = 0.0
 
             for l in lot_map.values():
                 if stockist_id and int(l.get("stockist_id") or 0) != int(stockist_id):
@@ -2830,12 +2964,21 @@ class InventoryStore:
                 lid = int(l["lot_id"])
                 pid = int(l["product_id"])
                 avail = bal.get(lid, 0.0)
-                qty_by_prod[pid] = round_qty(qty_by_prod.get(pid, 0.0) + avail)
+                enorm = l.get("expiry_norm", "")
+                exp_stat = expiry_status(enorm, as_of=today)
+                is_exp = exp_stat == "EXPIRED"
                 lots_by_prod[pid] = lots_by_prod.get(pid, 0) + 1
+                lot_val = round_money(avail * float(l.get("purchase_rate") or 0))
+                if is_exp:
+                    expired_qty_by_prod[pid] = round_qty(expired_qty_by_prod.get(pid, 0.0) + avail)
+                    expired_stock_value = round_money(expired_stock_value + lot_val)
+                    sellable_qty_by_prod.setdefault(pid, 0.0)
+                else:
+                    sellable_qty_by_prod[pid] = round_qty(sellable_qty_by_prod.get(pid, 0.0) + avail)
+                    sellable_stock_value = round_money(sellable_stock_value + lot_val)
 
                 if avail <= 0:
                     continue
-                enorm = l.get("expiry_norm", "")
                 if not enorm or not re.match(r"^\d{4}-\d{2}$", enorm):
                     continue
                 yr, mo_num = map(int, enorm.split("-"))
@@ -2854,8 +2997,7 @@ class InventoryStore:
                     bucket = "SOON"
                     expiring_soon_count += 1
 
-                risk_val = round_money(avail * float(l.get("purchase_rate") or 0))
-                expiry_risk_value = round_money(expiry_risk_value + risk_val)
+                expiry_risk_value = round_money(expiry_risk_value + lot_val)
                 prod = s["products"].get(str(pid), {})
                 stk = s["stockists"].get(str(l.get("stockist_id")), {})
                 expiring.append(
@@ -2870,18 +3012,55 @@ class InventoryStore:
                         "bucket": bucket,
                         "available_qty": avail,
                         "purchase_rate": round_money(l.get("purchase_rate")),
-                        "value_at_risk": risk_val,
+                        "value_at_risk": lot_val,
                     }
                 )
             expiring.sort(key=lambda x: (x["days_left"], -x["value_at_risk"]))
 
+            # 4. Write-off / Disposal loss summary
+            write_offs: list[dict[str, Any]] = []
+            write_off_by_reason: dict[str, dict[str, Any]] = {}
+            write_off_qty = write_off_value = 0.0
+            for m in s["stock_movements"]:
+                if m.get("movement_type") != "WRITE_OFF":
+                    continue
+                lot = lot_map.get(str(m.get("lot_id")))
+                if not lot:
+                    continue
+                if stockist_id and int(lot.get("stockist_id") or 0) != int(stockist_id):
+                    continue
+                wqty = round_qty(abs(float(m.get("qty_delta") or 0.0)))
+                wloss = round_money(m.get("loss_value") if m.get("loss_value") is not None else wqty * float(lot.get("purchase_rate") or 0))
+                code = m.get("reason_code") or "OTHER"
+                write_off_qty = round_qty(write_off_qty + wqty)
+                write_off_value = round_money(write_off_value + wloss)
+                rb = write_off_by_reason.setdefault(code, {"reason_code": code, "count": 0, "qty": 0.0, "loss_value": 0.0})
+                rb["count"] += 1
+                rb["qty"] = round_qty(rb["qty"] + wqty)
+                rb["loss_value"] = round_money(rb["loss_value"] + wloss)
+                prod = s["products"].get(str(lot.get("product_id")), {})
+                write_offs.append(
+                    {
+                        "movement_id": m.get("movement_id"),
+                        "lot_id": int(lot["lot_id"]),
+                        "product_name": prod.get("canonical_name", ""),
+                        "batch_no": lot.get("batch_no", ""),
+                        "qty": wqty,
+                        "loss_value": wloss,
+                        "reason_code": code,
+                        "reason": m.get("reason", ""),
+                        "created_at": m.get("created_at", ""),
+                    }
+                )
+            write_offs.sort(key=lambda x: int(x.get("movement_id") or 0), reverse=True)
+
             low_stock: list[dict[str, Any]] = []
             out_of_stock_count = low_stock_count = 0
-            for pid, qty in qty_by_prod.items():
-                if qty <= 0:
+            for pid, sell_qty in sellable_qty_by_prod.items():
+                if sell_qty <= 0:
                     status = "OUT"
                     out_of_stock_count += 1
-                elif qty <= threshold:
+                elif sell_qty <= threshold:
                     status = "LOW"
                     low_stock_count += 1
                 else:
@@ -2889,12 +3068,13 @@ class InventoryStore:
                 prod = s["products"].get(str(pid), {})
                 sold_90 = max(round_qty(sold_90_by_prod.get(pid, 0.0)), 0.0)
                 daily_pace = sold_90 / 90.0
-                days_left = round(qty / daily_pace) if (qty > 0 and daily_pace > 0) else None
+                days_left = round(sell_qty / daily_pace) if (sell_qty > 0 and daily_pace > 0) else None
                 low_stock.append(
                     {
                         "product_id": pid,
                         "product_name": prod.get("canonical_name", ""),
-                        "available_qty": qty,
+                        "available_qty": sell_qty,
+                        "expired_qty": expired_qty_by_prod.get(pid, 0.0),
                         "lots_count": lots_by_prod.get(pid, 0),
                         "sold_90d": sold_90,
                         "days_left": days_left,
@@ -2927,11 +3107,18 @@ class InventoryStore:
                     "expired_count": expired_count,
                     "expiring_30_count": expiring_30_count,
                     "expiring_soon_count": expiring_soon_count,
+                    "sellable_stock_value": sellable_stock_value,
+                    "expired_stock_value": expired_stock_value,
                     "expiry_risk_value": expiry_risk_value,
+                    "write_off_count": len(write_offs),
+                    "write_off_qty": write_off_qty,
+                    "write_off_value": write_off_value,
                 },
                 "monthly": monthly_sliced,
                 "low_stock": low_stock,
                 "expiring": expiring,
+                "write_off_by_reason": sorted(write_off_by_reason.values(), key=lambda x: -x["loss_value"]),
+                "write_offs": write_offs[:30],
                 "top_due_parties": top_due_parties[:20],
             }
 
