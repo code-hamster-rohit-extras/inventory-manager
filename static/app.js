@@ -1255,8 +1255,14 @@
     try {
       const auth = await fetch("/api/auth/status").then((r) => r.json());
       state.auth = auth;
+      if (auth.google_oauth_enabled) {
+        $("btnGoogleLogin").style.display = "inline-flex";
+        $("googleOrDivider").style.display = "block";
+      }
       if (auth.legacy_passcode_available) $("legacyPassWrap").style.display = "block";
       if (auth.allow_signup === false) $("authTabRegister").style.display = "none";
+      const oauthErr = new URLSearchParams(window.location.search).get("auth_error");
+      if (oauthErr) toast("Google sign-in error: " + oauthErr, true);
       if (auth.auth_required && !auth.authenticated) {
         $("lockOverlay").classList.add("open");
         return;

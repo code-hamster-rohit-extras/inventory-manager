@@ -1,8 +1,10 @@
 """Multi-tenant FastAPI backend (Company -> Stockist -> Party, zero SQLite, Google Drive storage)."""
 from __future__ import annotations
 
+import hashlib
 import mimetypes
 import re
+import secrets
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -11,8 +13,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlencode
 
+import requests as _requests
 from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -22,6 +25,7 @@ from .auth import (
     SESSION_MAX_AGE,
     AuthRegistry,
     create_session_token,
+    get_session_refresh_token,
     verify_session_token,
 )
 from .config import (
@@ -29,13 +33,18 @@ from .config import (
     APP_PASSCODE,
     BASE_DIR,
     ENABLE_OPENAI_FALLBACK,
+    GDRIVE_ROOT_FOLDER_NAME,
+    GDRIVE_WEB_CLIENT_ID,
+    GDRIVE_WEB_CLIENT_SECRET,
     GEMINI_API_KEY,
     GEMINI_MODELS,
+    GOOGLE_REDIRECT_URI,
     IS_VERCEL,
     OPENAI_LIFETIME_BUDGET_USD,
     OPENAI_MODEL,
     SYNC_WRITE_THROUGH,
 )
+from .sharing import SharingRegistry, normalize_email
 from .pdf_service import (
     generate_estimated_bill_pdf,
     generate_inventory_csv,
@@ -54,6 +63,61 @@ from .store import (
 
 STATIC_DIR = BASE_DIR / "static"
 auth_registry = AuthRegistry(drive=tenant_manager.drive, write_through=SYNC_WRITE_THROUGH)
+sharing_registry = SharingRegistry(master_drive=tenant_manager.drive)
+OAUTH_STATE_COOKIE = "inv_oauth_state"
+
+
+def _resolve_store_for_session(sess: dict[str, Any], check_remote: bool = False) -> InventoryStore:
+    if sess.get("drive_mode") == "user_drive":
+        rt = get_session_refresh_token(sess)
+        if not rt or not GDRIVE_WEB_CLIENT_ID or not GDRIVE_WEB_CLIENT_SECRET:
+            raise HTTPException(status_code=401, detail="Google Drive session expired. Please sign in with Google again.")
+        return tenant_manager.get_user_drive_store(
+            owner_id=sess["uid"],
+            refresh_token=rt,
+            client_id=GDRIVE_WEB_CLIENT_ID,
+            client_secret=GDRIVE_WEB_CLIENT_SECRET,
+            root_folder_name=GDRIVE_ROOT_FOLDER_NAME,
+            check_remote=check_remote,
+            business_name=sess.get("name", ""),
+        )
+    return tenant_manager.get_store(sess["tid"], check_remote=check_remote)
+
+
+def _google_redirect_uri(request: Request) -> str:
+    if GOOGLE_REDIRECT_URI:
+        return GOOGLE_REDIRECT_URI
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    return f"{proto}://{host}/api/auth/google/callback"
+
+
+def _user_owner_id(sess: dict[str, Any]) -> str:
+    return sess["uid"] if sess.get("drive_mode") == "user_drive" else sess.get("tid", "default")
+
+
+def _user_email(sess: dict[str, Any]) -> str:
+    return normalize_email(sess.get("email") or (sess.get("uname") if "@" in (sess.get("uname") or "") else ""))
+
+
+def _owner_store_for_viewer(owner_id: str, viewer_email: str) -> tuple[InventoryStore, dict[str, Any]]:
+    access = sharing_registry.authorize_and_get_owner_access(owner_id, viewer_email)
+    if not access:
+        raise HTTPException(status_code=403, detail="You are not authorized to view this workspace.")
+    if access["drive_mode"] == "user_drive":
+        if not access["refresh_token"] or not GDRIVE_WEB_CLIENT_ID or not GDRIVE_WEB_CLIENT_SECRET:
+            raise HTTPException(status_code=503, detail="Owner's shared Google Drive connection needs to be refreshed.")
+        st = tenant_manager.get_user_drive_store(
+            owner_id=owner_id,
+            refresh_token=access["refresh_token"],
+            client_id=GDRIVE_WEB_CLIENT_ID,
+            client_secret=GDRIVE_WEB_CLIENT_SECRET,
+            root_folder_name=access["root_folder_name"],
+            check_remote=True,
+        )
+    else:
+        st = tenant_manager.get_store(owner_id, check_remote=True)
+    return st, access
 
 
 @asynccontextmanager
@@ -95,10 +159,10 @@ def _auth_required() -> bool:
     return bool(APP_PASSCODE) or IS_VERCEL or auth_registry.has_users()
 
 
-def _set_session_cookie(response: Response, user: dict[str, Any]) -> None:
+def _set_session_cookie(response: Response, user: dict[str, Any], google_refresh_token: str = "") -> None:
     response.set_cookie(
         SESSION_COOKIE,
-        create_session_token(user),
+        create_session_token(user, google_refresh_token=google_refresh_token),
         httponly=True,
         samesite="lax",
         max_age=SESSION_MAX_AGE,
@@ -109,7 +173,11 @@ def _set_session_cookie(response: Response, user: dict[str, Any]) -> None:
 async def auth_and_tenant_guard(request: Request, call_next):
     path = request.url.path
     public = (
-        path in ("/", "/privacy", "/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/register", "/api/auth/logout")
+        path in (
+            "/", "/shared", "/privacy", "/api/health",
+            "/api/auth/status", "/api/auth/login", "/api/auth/register", "/api/auth/logout",
+            "/api/auth/google/start", "/api/auth/google/callback",
+        )
         or path.startswith("/static/")
     )
     if public:
@@ -118,20 +186,20 @@ async def auth_and_tenant_guard(request: Request, call_next):
     sess = _get_session(request)
     if sess is not None:
         request.state.session = sess
-        request.state.store = tenant_manager.get_store(
-            sess["tid"],
-            check_remote=(request.method == "GET" and path != "/api/sync/status"),
-        )
+        # `/api/sharing/*` & `/api/shared/*` resolve stores explicitly (never force opening user's own Drive needlessly)
+        if not path.startswith("/api/sharing/") and not path.startswith("/api/shared/"):
+            try:
+                request.state.store = _resolve_store_for_session(
+                    sess, check_remote=(request.method == "GET" and path != "/api/sync/status")
+                )
+            except HTTPException as exc:
+                return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
         return await call_next(request)
 
     if _auth_required():
-        return JSONResponse(
-            {"detail": "Sign in required. Please log in first."},
-            status_code=401,
-        )
+        return JSONResponse({"detail": "Sign in required. Please log in first."}, status_code=401)
 
-    # Local dev mode with no passcode and no user accounts yet
-    request.state.session = {"uid": "local", "tid": "default", "uname": "owner", "name": "Owner", "role": "OWNER"}
+    request.state.session = {"uid": "local", "tid": "default", "uname": "owner", "email": "", "name": "Owner", "role": "OWNER", "drive_mode": "master_drive"}
     request.state.store = tenant_manager.get_store("default")
     return await call_next(request)
 
@@ -255,6 +323,12 @@ class SettingsUpdateIn(BaseModel):
     payment_footer: str | None = None
 
 
+class SharingSettingsIn(BaseModel):
+    visible: bool
+    allowed_emails: list[str] = Field(default_factory=list)
+    business_name: str = ""
+
+
 # ---------- Staging Helpers (per-tenant isolated!) ----------
 
 def _safe_filename(name: str) -> str:
@@ -318,20 +392,134 @@ def auth_status(request: Request) -> dict[str, Any]:
     return {
         "auth_required": _auth_required(),
         "allow_signup": ALLOW_SIGNUP,
+        "google_oauth_enabled": bool(GDRIVE_WEB_CLIENT_ID and GDRIVE_WEB_CLIENT_SECRET),
         "legacy_passcode_available": bool(APP_PASSCODE),
         "has_users": auth_registry.has_users(),
         "authenticated": sess is not None or not _auth_required(),
         "user": (
             {
                 "username": sess["uname"],
+                "email": _user_email(sess),
                 "display_name": sess["name"],
                 "tenant_id": sess["tid"],
+                "owner_id": _user_owner_id(sess),
                 "role": sess["role"],
+                "drive_mode": sess.get("drive_mode", "master_drive"),
             }
             if sess
             else None
         ),
     }
+
+
+@app.get("/api/auth/google/start")
+def auth_google_start(request: Request, next: str = Query(default="/")) -> RedirectResponse:
+    if not GDRIVE_WEB_CLIENT_ID or not GDRIVE_WEB_CLIENT_SECRET:
+        raise HTTPException(status_code=501, detail="Google Web OAuth is not configured yet (set GDRIVE_WEB_CLIENT_ID and GDRIVE_WEB_CLIENT_SECRET).")
+    safe_next = next if next.startswith("/") and not next.startswith("//") else "/"
+    state = f"{secrets.token_urlsafe(18)}|{safe_next}"
+    params = {
+        "client_id": GDRIVE_WEB_CLIENT_ID,
+        "redirect_uri": _google_redirect_uri(request),
+        "response_type": "code",
+        "scope": "openid email profile https://www.googleapis.com/auth/drive.file",
+        "access_type": "offline",
+        "prompt": "consent",
+        "include_granted_scopes": "true",
+        "state": state,
+    }
+    resp = RedirectResponse(url=f"https://accounts.google.com/o/oauth2/v2/auth?{urlencode(params)}", status_code=302)
+    resp.set_cookie(OAUTH_STATE_COOKIE, state, httponly=True, samesite="lax", max_age=600)
+    return resp
+
+
+@app.get("/api/auth/google/callback")
+def auth_google_callback(request: Request, code: str = "", state: str = "", error: str = "") -> RedirectResponse:
+    if error:
+        return RedirectResponse(url=f"/?auth_error={error}", status_code=302)
+    expected_state = request.cookies.get(OAUTH_STATE_COOKIE, "")
+    if not code or not state or not expected_state or state != expected_state:
+        return RedirectResponse(url="/?auth_error=invalid_oauth_state", status_code=302)
+    next_path = state.split("|", 1)[1] if "|" in state else "/"
+    if not next_path.startswith("/") or next_path.startswith("//"):
+        next_path = "/"
+
+    tok_resp = _requests.post(
+        "https://oauth2.googleapis.com/token",
+        data={
+            "code": code,
+            "client_id": GDRIVE_WEB_CLIENT_ID,
+            "client_secret": GDRIVE_WEB_CLIENT_SECRET,
+            "redirect_uri": _google_redirect_uri(request),
+            "grant_type": "authorization_code",
+        },
+        timeout=20,
+    )
+    if tok_resp.status_code != 200:
+        return RedirectResponse(url="/?auth_error=token_exchange_failed", status_code=302)
+    tok = tok_resp.json()
+    access_token = tok.get("access_token", "")
+    refresh_token = tok.get("refresh_token", "")
+    if not access_token or not refresh_token:
+        return RedirectResponse(url="/?auth_error=missing_refresh_token", status_code=302)
+
+    uinfo = _requests.get(
+        "https://www.googleapis.com/oauth2/v3/userinfo",
+        headers={"Authorization": f"Bearer {access_token}"},
+        timeout=15,
+    )
+    if uinfo.status_code != 200:
+        return RedirectResponse(url="/?auth_error=userinfo_failed", status_code=302)
+    profile = uinfo.json()
+    email = normalize_email(profile.get("email", ""))
+    if not email:
+        return RedirectResponse(url="/?auth_error=no_email", status_code=302)
+
+    owner_id = "g_" + hashlib.sha256(email.encode("utf-8")).hexdigest()[:12]
+    user = {
+        "user_id": owner_id,
+        "tenant_id": owner_id,
+        "username": email,
+        "email": email,
+        "display_name": (profile.get("name") or email.split("@")[0]).strip(),
+        "role": "OWNER",
+        "drive_mode": "user_drive",
+    }
+    # Warm-init the user's OWN Google Drive folder (`inventory-manager/`) right away
+    try:
+        tenant_manager.get_user_drive_store(
+            owner_id=owner_id,
+            refresh_token=refresh_token,
+            client_id=GDRIVE_WEB_CLIENT_ID,
+            client_secret=GDRIVE_WEB_CLIENT_SECRET,
+            root_folder_name=GDRIVE_ROOT_FOLDER_NAME,
+            business_name=user["display_name"],
+        )
+    except Exception:
+        pass
+
+    # If the user previously opted into sharing, keep their encrypted token fresh automatically
+    cur_share = sharing_registry.get_my_settings(owner_id, email, user["display_name"])
+    if cur_share.get("visible"):
+        try:
+            sharing_registry.update_my_settings(
+                owner_id=owner_id,
+                owner_email=email,
+                display_name=user["display_name"],
+                business_name=cur_share.get("business_name") or user["display_name"],
+                visible=True,
+                allowed_emails=cur_share.get("allowed_emails") or [],
+                refresh_token=refresh_token,
+                root_folder_name=GDRIVE_ROOT_FOLDER_NAME,
+                drive_mode="user_drive",
+            )
+        except Exception:
+            pass
+
+    resp = RedirectResponse(url=next_path, status_code=302)
+    resp.delete_cookie(OAUTH_STATE_COOKIE)
+    _set_session_cookie(resp, user, google_refresh_token=refresh_token)
+    return resp
 
 
 @app.post("/api/auth/register")
@@ -782,10 +970,162 @@ def api_void_bill(request: Request, bill_id: int, payload: VoidBillIn) -> dict[s
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-# ---------- Frontend SPA ----------
+# ---------- Separate Opt-In View-Only Sharing & Authorized Viewer API ----------
+
+@app.get("/api/sharing/mine")
+def api_sharing_mine(request: Request) -> dict[str, Any]:
+    sess = _current_user(request)
+    email = _user_email(sess)
+    return {
+        **sharing_registry.get_my_settings(_user_owner_id(sess), email, sess.get("name", "")),
+        "viewer_email": email,
+        "drive_mode": sess.get("drive_mode", "master_drive"),
+        "can_share": sess.get("role") == "OWNER",
+    }
+
+
+@app.put("/api/sharing/mine")
+def api_sharing_update(request: Request, payload: SharingSettingsIn) -> dict[str, Any]:
+    sess = _current_user(request)
+    if sess.get("role") != "OWNER":
+        raise HTTPException(status_code=403, detail="Only workspace owners can manage view-only access.")
+    drive_mode = sess.get("drive_mode", "master_drive")
+    rt = get_session_refresh_token(sess) if drive_mode == "user_drive" else ""
+    try:
+        return sharing_registry.update_my_settings(
+            owner_id=_user_owner_id(sess),
+            owner_email=_user_email(sess) or sess.get("uname", ""),
+            display_name=sess.get("name", ""),
+            business_name=payload.business_name,
+            visible=payload.visible,
+            allowed_emails=payload.allowed_emails,
+            refresh_token=rt,
+            root_folder_name=GDRIVE_ROOT_FOLDER_NAME,
+            drive_mode=drive_mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/sharing/available")
+def api_sharing_available(request: Request) -> dict[str, Any]:
+    sess = _current_user(request)
+    email = _user_email(sess)
+    return {
+        "viewer_email": email,
+        "workspaces": sharing_registry.list_shared_with_me(email),
+    }
+
+
+# Strictly READ-ONLY endpoints (GET only — zero mutating routes exist under /api/shared/*)
+
+@app.get("/api/shared/{owner_id}/meta")
+def api_shared_meta(request: Request, owner_id: str) -> dict[str, Any]:
+    st, access = _owner_store_for_viewer(owner_id, _user_email(request.state.session))
+    meta = st.get_meta()
+    meta["shared_owner"] = {"business_name": access["business_name"], "display_name": access["display_name"], "owner_email": access["owner_email"]}
+    meta["read_only"] = True
+    return meta
+
+
+@app.get("/api/shared/{owner_id}/inventory")
+def api_shared_inventory(
+    request: Request,
+    owner_id: str,
+    stockist_id: int | None = Query(default=None),
+    search: str = Query(default=""),
+    include_zero: bool = Query(default=False),
+) -> list[dict[str, Any]]:
+    st, _ = _owner_store_for_viewer(owner_id, _user_email(request.state.session))
+    return st.list_grouped_inventory(stockist_id=stockist_id, search=search, include_zero=include_zero)
+
+
+@app.get("/api/shared/{owner_id}/lots/{lot_id}/trace")
+def api_shared_lot_trace(request: Request, owner_id: str, lot_id: int) -> dict[str, Any]:
+    st, _ = _owner_store_for_viewer(owner_id, _user_email(request.state.session))
+    trace = st.get_lot_trace(lot_id)
+    if not trace:
+        raise HTTPException(status_code=404, detail="Lot not found")
+    return trace
+
+
+@app.get("/api/shared/{owner_id}/sales")
+def api_shared_sales(
+    request: Request,
+    owner_id: str,
+    stockist_id: int | None = Query(default=None),
+    party_id: int | None = Query(default=None),
+    status: str = Query(default=""),
+    search: str = Query(default=""),
+) -> dict[str, Any]:
+    st, _ = _owner_store_for_viewer(owner_id, _user_email(request.state.session))
+    return st.list_sale_bills(stockist_id, party_id, status, search=search)
+
+
+@app.get("/api/shared/{owner_id}/sales/{bill_id}")
+def api_shared_sale_detail(request: Request, owner_id: str, bill_id: int) -> dict[str, Any]:
+    st, _ = _owner_store_for_viewer(owner_id, _user_email(request.state.session))
+    bill = st.get_sale_bill(bill_id)
+    if not bill:
+        raise HTTPException(status_code=404, detail="Bill not found")
+    return bill
+
+
+@app.get("/api/shared/{owner_id}/sales/{bill_id}/pdf")
+def api_shared_sale_pdf(request: Request, owner_id: str, bill_id: int) -> FileResponse:
+    st, _ = _owner_store_for_viewer(owner_id, _user_email(request.state.session))
+    bill = st.get_sale_bill(bill_id)
+    if not bill:
+        raise HTTPException(status_code=404, detail="Bill not found")
+    rel = (bill.get("pdf_rel_path") or f"{bill['bill_number']}.pdf").replace("\\", "/")
+    pdf_path = generate_estimated_bill_pdf(bill, st.get_settings(), out_path=st.bills_dir / rel)
+    return FileResponse(str(pdf_path), media_type="application/pdf", filename=f"{bill['bill_number']}_ESTIMATED_BILL.pdf")
+
+
+@app.get("/api/shared/{owner_id}/uploads/{rel_path:path}")
+def api_shared_upload(request: Request, owner_id: str, rel_path: str) -> FileResponse:
+    st, _ = _owner_store_for_viewer(owner_id, _user_email(request.state.session))
+    clean_rel = rel_path.replace("\\", "/")
+    resolved = (st.uploads_dir / clean_rel).resolve()
+    if st.uploads_dir.resolve() not in resolved.parents:
+        raise HTTPException(status_code=400, detail="Invalid path")
+    if not resolved.exists():
+        remote_folder = f"{DRIVE_PHOTOS_DIR}/{clean_rel.rsplit('/', 1)[0]}" if "/" in clean_rel else DRIVE_PHOTOS_DIR
+        remote_name = clean_rel.rsplit("/", 1)[-1]
+        fetched = st.fetch_remote_file_to_cache(resolved, remote_folder, remote_name)
+        if not fetched:
+            raise HTTPException(status_code=404, detail="Image not found")
+    return FileResponse(str(resolved))
+
+
+@app.get("/api/shared/{owner_id}/snapshot")
+def api_shared_snapshot(
+    request: Request, owner_id: str, fmt: str = Query(default="html", pattern="^(html|pdf|csv)$")
+) -> Response:
+    st, access = _owner_store_for_viewer(owner_id, _user_email(request.state.session))
+    groups = st.list_grouped_inventory(include_zero=False)
+    settings = st.get_settings()
+    stamp = date.today().strftime("%Y%m%d")
+    label = f"All Stockists ({access['business_name']})"
+    if fmt == "html":
+        return HTMLResponse(content=generate_inventory_snapshot_html(groups, settings, label))
+    if fmt == "pdf":
+        return Response(content=generate_inventory_snapshot_pdf(groups, settings, label), media_type="application/pdf")
+    return Response(content=generate_inventory_csv(groups), media_type="text/csv; charset=utf-8")
+
+
+# ---------- Frontend SPA & Separate /shared Page ----------
 
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/shared")
+def shared_page() -> FileResponse:
+    p = STATIC_DIR / "shared.html"
+    if not p.exists():
+        raise HTTPException(status_code=500, detail="Missing static/shared.html")
+    return FileResponse(str(p))
 
 
 @app.get("/privacy", response_class=HTMLResponse)

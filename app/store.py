@@ -2254,6 +2254,44 @@ class TenantManager:
         st.ensure_ready(check_remote=check_remote)
         return st
 
+    def get_user_drive_store(
+        self,
+        owner_id: str,
+        refresh_token: str,
+        client_id: str,
+        client_secret: str,
+        root_folder_name: str = "inventory-manager",
+        check_remote: bool = False,
+        business_name: str = "",
+    ) -> InventoryStore:
+        """Connect directly to an individual user's OWN Google Drive (cached in memory per user!)."""
+        cache_key = f"gdrive_{owner_id}"
+        with self._lock:
+            st = self._stores.get(cache_key)
+            if st is None:
+                user_drive = GoogleDriveClient(
+                    client_id=client_id,
+                    client_secret=client_secret,
+                    refresh_token=refresh_token,
+                    root_folder_id="",
+                    root_folder_name=root_folder_name,
+                )
+                # Use tenant_id='default' so the folder inside THEIR OWN Drive is clean:
+                # inventory-manager/bills/, intake_photos/, _system/state.json!
+                st = InventoryStore(
+                    tenant_id="default",
+                    drive_client=user_drive,
+                    write_through=self._write_through,
+                    cache_base_dir=APP_CACHE_DIR / "user_drives" / owner_id,
+                    business_name=business_name,
+                )
+                self._stores[cache_key] = st
+            elif st.drive is not None and refresh_token and st.drive.refresh_token != refresh_token:
+                st.drive.refresh_token = refresh_token
+                st.drive._access_token = ""
+        st.ensure_ready(check_remote=check_remote)
+        return st
+
     def shutdown_all(self) -> None:
         with self._lock:
             stores = list(self._stores.values())

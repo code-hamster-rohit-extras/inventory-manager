@@ -77,10 +77,15 @@ SYNC_INTERVAL_SEC = float(os.getenv("SYNC_INTERVAL_SEC", "2.0"))
 # Single-user app: avoid hammering Drive list_files on every tab switch
 REMOTE_CHECK_INTERVAL_SEC = float(os.getenv("REMOTE_CHECK_INTERVAL_SEC", "60.0"))
 
-# Optional legacy passcode (also lets owner claim the existing "default" workspace during multi-user upgrade)
+# Google Drive OAuth2 (Web Client for per-user "Continue with Google" BYO-Drive)
+GDRIVE_WEB_CLIENT_ID = os.getenv("GDRIVE_WEB_CLIENT_ID", "").strip()
+GDRIVE_WEB_CLIENT_SECRET = os.getenv("GDRIVE_WEB_CLIENT_SECRET", "").strip()
+# Optional explicit override; otherwise auto-derived from incoming request URL
+GOOGLE_REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI", "").strip()
+
+# Optional legacy passcode (also lets owner claim the existing "default" workspace during transition)
 APP_PASSCODE = os.getenv("APP_PASSCODE", "").strip()
 SESSION_SECRET = os.getenv("SESSION_SECRET", "").strip()
-# Multi-user registration: true = anyone with the link can create an isolated workspace
 ALLOW_SIGNUP = _as_bool(os.getenv("ALLOW_SIGNUP"), True)
 
 # Gemini primary free-tier settings

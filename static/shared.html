@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5,viewport-fit=cover">
+  <meta name="theme-color" content="#0d9488">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <title>Shared View &amp; Access — Inventory Manager</title>
+  <link rel="stylesheet" href="/static/styles.css?v=5">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+        </div>
+        <div class="brand-text">
+          <h1>Shared Workspaces</h1>
+          <small>Opt-in View-Only Access &bull; Zero Edit Permissions</small>
+        </div>
+      </div>
+      <div class="header-right">
+        <span class="badge badge-teal" id="viewerEmailBadge">Checking...</span>
+        <a class="btn btn-sm" href="/">Back to App</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container" style="margin-bottom:40px">
+    <div id="sharedAuthNotice" style="display:none" class="card">
+      <h2 style="margin-top:0">Sign in to view or manage sharing</h2>
+      <p class="muted">You need to be signed in (ideally with Google) to check authorized view-only workspaces or update your visibility settings.</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <a class="btn btn-primary" href="/api/auth/google/start?next=/shared" id="btnGoogleSignInShared">Continue with Google</a>
+        <a class="btn" href="/">Go to Login Page</a>
+      </div>
+    </div>
+
+    <div id="sharedAppContent" style="display:none">
+      <!-- 1. Shared With Me (Read-Only Viewer) -->
+      <div class="card">
+        <h2 class="card-title">
+          <span>Shared With Me <span class="badge badge-unknown">Read-Only</span></span>
+          <button class="btn btn-sm" id="btnRefreshShared">Refresh</button>
+        </h2>
+        <div id="sharedListBox" class="muted">Loading...</div>
+      </div>
+
+      <!-- Read-Only Workspace Browser (shown when user picks a workspace above) -->
+      <div class="card" id="viewerPanel" style="display:none;border-color:#99f6e4">
+        <div class="toolbar">
+          <div>
+            <h2 style="margin:0;font-size:18px" id="viewerTitle">Workspace</h2>
+            <div class="small muted" id="viewerMeta">Read-only view — edits, adjustments, and deletes are disabled.</div>
+          </div>
+          <div class="toolbar-group">
+            <span class="badge badge-teal">VIEW ONLY</span>
+            <button class="btn btn-sm" id="btnViewerSnapHtml">Snapshot HTML</button>
+            <button class="btn btn-sm" id="btnViewerSnapPdf">Snapshot PDF</button>
+            <button class="btn btn-sm" id="btnViewerClose">Close</button>
+          </div>
+        </div>
+        <div class="auth-tabs" style="max-width:340px">
+          <button class="auth-tab active" data-vtab="stock">Live Stock</button>
+          <button class="auth-tab" data-vtab="bills">Estimated Bills</button>
+        </div>
+        <div id="vtab-stock">
+          <div class="toolbar">
+            <input id="vStockSearch" placeholder="Search product, batch, stockist..." style="max-width:300px">
+            <select id="vStockStockist" style="max-width:200px"><option value="">All Stockists</option></select>
+          </div>
+          <div id="vStockList"></div>
+        </div>
+        <div id="vtab-bills" style="display:none">
+          <div class="stats-row" id="vBillStats"></div>
+          <div class="tbl-wrap"><table>
+            <thead><tr><th>Bill No.</th><th>Date</th><th>Stockist</th><th>Party</th><th class="num">Net Total</th><th class="num">Paid</th><th class="num">Due</th><th>Status</th><th></th></tr></thead>
+            <tbody id="vBillsBody"></tbody>
+          </table></div>
+        </div>
+      </div>
+
+      <!-- 2. My Visibility & Authorized Emails -->
+      <div class="card">
+        <h2 class="card-title">
+          <span>My Visibility &amp; Authorized Viewers</span>
+          <span class="badge badge-ok" id="visStatusBadge">PRIVATE</span>
+        </h2>
+        <p class="muted" style="margin-top:0">
+          By default your Google Drive workspace is completely <strong>private</strong>. If you turn visibility ON, only the exact email addresses listed below can open your inventory and Estimated Bills in <strong>strict view-only mode</strong>. Turning visibility OFF revokes access immediately.
+        </p>
+
+        <div id="mySharingControls">
+          <label style="display:flex;align-items:center;gap:10px;padding:12px 14px;background:var(--surface-alt);border:1px solid var(--border);border-radius:12px;margin-bottom:14px;cursor:pointer;font-weight:700">
+            <input type="checkbox" id="chkVisible" style="width:18px;min-height:18px;accent-color:var(--brand)">
+            Allow authorized email addresses to view my workspace (read-only)
+          </label>
+
+          <div class="grid grid-2" style="margin-bottom:12px">
+            <label class="field">Display / Business Name (shown to viewers)
+              <input id="shBizName" placeholder="e.g. Sharma Medical Agencies">
+            </label>
+            <label class="field">Add Authorized Viewer Email
+              <div style="display:flex;gap:8px">
+                <input id="shNewEmail" type="email" placeholder="viewer@gmail.com">
+                <button class="btn btn-soft" type="button" id="btnAddViewerEmail">Add</button>
+              </div>
+            </label>
+          </div>
+
+          <div id="shEmailsList" class="kv-list" style="margin-bottom:14px"></div>
+          <div style="display:flex;justify-content:flex-end">
+            <button class="btn btn-primary" id="btnSaveSharing">Save Sharing Settings</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <div class="modal-backdrop" id="modalBackdrop">
+    <div class="modal modal-wide">
+      <div class="modal-head">
+        <h2 id="modalTitle">Details</h2>
+        <button class="btn btn-sm" id="btnCloseModal">Close</button>
+      </div>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="/static/shared.js?v=5"></script>
+</body>
+</html>

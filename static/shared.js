@@ -1,0 +1,259 @@
+(() => {
+  "use strict";
+
+  const state = {
+    viewerEmail: "",
+    allowedEmails: [],
+    activeOwnerId: "",
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const money = (v) => "\u20B9" + Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmtQty = (v) => { const n = Number(v || 0); return Number.isInteger(n) ? String(n) : n.toFixed(2); };
+
+  function toast(msg, isErr = false) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.style.background = isErr ? "#991b1b" : "#0f172a";
+    el.classList.add("show");
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove("show"), 3200);
+  }
+
+  async function api(url, opts = {}) {
+    const resp = await fetch(url, opts);
+    if (!resp.ok) {
+      let detail = `HTTP ${resp.status}`;
+      try { detail = (await resp.json()).detail || detail; } catch { /* ignore */ }
+      throw new Error(detail);
+    }
+    return resp.json();
+  }
+
+  function openModal(title, html) {
+    $("modalTitle").textContent = title;
+    $("modalBody").innerHTML = html;
+    $("modalBackdrop").classList.add("open");
+  }
+  $("btnCloseModal").addEventListener("click", () => $("modalBackdrop").classList.remove("open"));
+  $("modalBackdrop").addEventListener("click", (e) => { if (e.target === $("modalBackdrop")) $("modalBackdrop").classList.remove("open"); });
+
+  function renderEmails() {
+    const box = $("shEmailsList");
+    if (!state.allowedEmails.length) {
+      box.innerHTML = `<span class="muted">No authorized viewer emails added yet.</span>`;
+      return;
+    }
+    box.innerHTML = state.allowedEmails.map((em, i) => `
+      <span class="kv-chip" style="display:inline-flex;align-items:center;gap:6px">
+        <span class="mono">${esc(em)}</span>
+        <button type="button" data-rm="${i}" style="border:none;background:none;color:var(--red);cursor:pointer;font-weight:800;padding:0 2px">&times;</button>
+      </span>`).join("");
+    box.querySelectorAll("[data-rm]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        state.allowedEmails.splice(Number(btn.dataset.rm), 1);
+        renderEmails();
+      })
+    );
+  }
+
+  function updateVisBadge(visible) {
+    const b = $("visStatusBadge");
+    b.textContent = visible ? "VISIBLE (AUTHORIZED ONLY)" : "PRIVATE";
+    b.className = `badge ${visible ? "badge-teal" : "badge-ok"}`;
+  }
+
+  async function loadSharedWithMe() {
+    const res = await api("/api/sharing/available");
+    const box = $("sharedListBox");
+    if (!res.workspaces || !res.workspaces.length) {
+      box.innerHTML = `<div class="muted">No other users have authorized <b>${esc(res.viewer_email || "your email")}</b> to view their inventory yet.</div>`;
+      return;
+    }
+    box.innerHTML = `<div class="grid grid-3">${res.workspaces.map((w) => `
+      <div class="stat-card clickable" data-open-owner="${esc(w.owner_id)}" data-owner-name="${esc(w.business_name || w.display_name)}" data-owner-email="${esc(w.owner_email)}">
+        <small>Shared Workspace</small>
+        <strong style="font-size:16px">${esc(w.business_name || w.display_name)}</strong>
+        <span class="stat-sub mono">${esc(w.owner_email)}</span>
+      </div>`).join("")}</div>`;
+    box.querySelectorAll("[data-open-owner]").forEach((card) =>
+      card.addEventListener("click", () => openViewer(card.dataset.openOwner, card.dataset.ownerName, card.dataset.ownerEmail))
+    );
+  }
+
+  async function loadMySharing() {
+    const res = await api("/api/sharing/mine");
+    $("chkVisible").checked = !!res.visible;
+    $("shBizName").value = res.business_name || res.display_name || "";
+    state.allowedEmails = res.allowed_emails || [];
+    updateVisBadge(!!res.visible);
+    renderEmails();
+    if (!res.can_share) {
+      $("mySharingControls").innerHTML = `<div class="banner banner-info">Only the workspace owner can change visibility and authorized viewers.</div>`;
+    }
+  }
+
+  $("chkVisible").addEventListener("change", () => updateVisBadge($("chkVisible").checked));
+  $("btnAddViewerEmail").addEventListener("click", () => {
+    const em = $("shNewEmail").value.trim().toLowerCase();
+    if (!em || !em.includes("@")) return toast("Enter a valid email address.", true);
+    if (!state.allowedEmails.includes(em)) state.allowedEmails.push(em);
+    $("shNewEmail").value = "";
+    renderEmails();
+  });
+  $("btnSaveSharing").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/sharing/mine", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          visible: $("chkVisible").checked,
+          business_name: $("shBizName").value.trim(),
+          allowed_emails: state.allowedEmails,
+        }),
+      });
+      state.allowedEmails = res.allowed_emails || [];
+      updateVisBadge(!!res.visible);
+      renderEmails();
+      toast(res.visible ? "Visibility ON for authorized emails only." : "Workspace is now private — viewer tokens wiped.");
+    } catch (err) { toast(err.message, true); }
+  });
+  $("btnRefreshShared").addEventListener("click", loadSharedWithMe);
+
+  // ---------- Read-Only Workspace Viewer ----------
+  document.querySelectorAll("[data-vtab]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-vtab]").forEach((b) => b.classList.toggle("active", b === btn));
+      $("vtab-stock").style.display = btn.dataset.vtab === "stock" ? "block" : "none";
+      $("vtab-bills").style.display = btn.dataset.vtab === "bills" ? "block" : "none";
+    })
+  );
+  $("btnViewerClose").addEventListener("click", () => { $("viewerPanel").style.display = "none"; state.activeOwnerId = ""; });
+  $("btnViewerSnapHtml").addEventListener("click", () => { if (state.activeOwnerId) window.open(`/api/shared/${state.activeOwnerId}/snapshot?fmt=html`, "_blank"); });
+  $("btnViewerSnapPdf").addEventListener("click", () => { if (state.activeOwnerId) window.open(`/api/shared/${state.activeOwnerId}/snapshot?fmt=pdf`, "_blank"); });
+
+  async function openViewer(ownerId, name, email) {
+    state.activeOwnerId = ownerId;
+    $("viewerTitle").textContent = name;
+    $("viewerMeta").textContent = `Shared by ${email} — strictly read-only.`;
+    $("viewerPanel").style.display = "block";
+    $("vStockList").innerHTML = `<div class="muted">Loading inventory...</div>`;
+    try {
+      const meta = await api(`/api/shared/${ownerId}/meta`);
+      $("vStockStockist").innerHTML =
+        `<option value="">All Stockists</option>` +
+        (meta.stockists || []).map((s) => `<option value="${s.stockist_id}">${esc(s.name)}</option>`).join("");
+      await Promise.all([loadViewerStock(), loadViewerBills()]);
+      $("viewerPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (err) {
+      toast(err.message, true);
+      $("viewerPanel").style.display = "none";
+    }
+  }
+
+  let vsTimer = null;
+  $("vStockSearch").addEventListener("input", () => { clearTimeout(vsTimer); vsTimer = setTimeout(loadViewerStock, 200); });
+  $("vStockStockist").addEventListener("change", loadViewerStock);
+
+  async function loadViewerStock() {
+    if (!state.activeOwnerId) return;
+    const p = new URLSearchParams();
+    if ($("vStockStockist").value) p.set("stockist_id", $("vStockStockist").value);
+    if ($("vStockSearch").value.trim()) p.set("search", $("vStockSearch").value.trim());
+    const groups = await api(`/api/shared/${state.activeOwnerId}/inventory?${p}`);
+    if (!groups.length) { $("vStockList").innerHTML = `<div class="muted" style="padding:18px;text-align:center">No available stock found.</div>`; return; }
+    $("vStockList").innerHTML = groups.map((g) => `
+      <div class="product-group">
+        <div class="product-group-head">
+          <div><h3>${esc(g.canonical_name)}</h3><span class="muted">${esc(g.manufacturer || "")}</span></div>
+          <span class="badge badge-teal">Total: ${fmtQty(g.total_available_qty)}</span>
+        </div>
+        <div class="product-group-body"><div class="tbl-wrap"><table>
+          <thead><tr><th>Stockist</th><th>Batch</th><th>Expiry</th><th class="num">MRP</th><th class="num">PTR</th><th class="num">Avail Qty</th><th>Origin</th><th></th></tr></thead>
+          <tbody>${g.lots.map((l) => `<tr>
+            <td>${esc(l.stockist_name)}</td>
+            <td class="mono">${esc(l.batch_no || "-")}</td>
+            <td>${esc(l.expiry_norm || "-")} <span class="badge badge-${l.expiry_status.toLowerCase()}">${esc(l.expiry_status.replace("_", " "))}</span></td>
+            <td class="num">${money(l.mrp)}</td>
+            <td class="num">${money(l.sale_rate)}</td>
+            <td class="num"><strong>${fmtQty(l.available_qty)}</strong></td>
+            <td class="small muted">${esc(l.company_name || "-")} / ${esc(l.source_bill_no || "Doc#" + l.source_doc_id)}</td>
+            <td><button class="btn btn-sm" data-vtrace="${l.lot_id}">Trace</button></td>
+          </tr>`).join("")}</tbody>
+        </table></div></div>
+      </div>`).join("");
+    $("vStockList").querySelectorAll("[data-vtrace]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const t = await api(`/api/shared/${state.activeOwnerId}/lots/${btn.dataset.vtrace}/trace`);
+        const imgs = (t.origin_document.images || []).map((im) => `<img src="/api/shared/${state.activeOwnerId}/uploads/${esc(im.stored_rel_path)}" style="width:120px;height:120px;object-fit:cover;border-radius:8px;border:1px solid #cbd5e1">`).join("");
+        openModal(`Read-Only Trace — ${t.lot.product_name}`, `
+          <div class="grid grid-3" style="margin-bottom:10px">
+            <div><small class="muted">Company</small><div><strong>${esc(t.origin_document.company_name || "-")}</strong></div></div>
+            <div><small class="muted">Stockist</small><div><strong>${esc(t.origin_document.stockist_name)}</strong></div></div>
+            <div><small class="muted">Bill</small><div>${esc(t.origin_document.bill_no || "-")} (${esc(t.origin_document.bill_date || "-")})</div></div>
+          </div>
+          ${imgs ? `<div style="display:flex;gap:8px;flex-wrap:wrap">${imgs}</div>` : `<div class="muted">No bill photos attached.</div>`}
+        `);
+      })
+    );
+  }
+
+  async function loadViewerBills() {
+    if (!state.activeOwnerId) return;
+    const res = await api(`/api/shared/${state.activeOwnerId}/sales`);
+    const s = res.summary;
+    $("vBillStats").innerHTML = `
+      <div class="stat-card"><small>Bills</small><strong>${s.count}</strong></div>
+      <div class="stat-card"><small>Total Billed</small><strong>${money(s.total_billed)}</strong></div>
+      <div class="stat-card"><small>Paid</small><strong style="color:var(--green)">${money(s.total_paid)}</strong></div>
+      <div class="stat-card"><small>Due</small><strong style="color:var(--red)">${money(s.total_due)}</strong></div>
+    `;
+    $("vBillsBody").innerHTML = res.bills.length
+      ? res.bills.map((b) => `<tr>
+          <td class="mono"><strong>${esc(b.bill_number)}</strong></td>
+          <td>${esc(b.bill_date)}</td>
+          <td>${esc(b.stockist_name)}</td>
+          <td>${esc(b.party_name)}</td>
+          <td class="num">${money(b.net_total)}</td>
+          <td class="num">${money(b.amount_paid)}</td>
+          <td class="num">${money(b.balance_due)}</td>
+          <td><span class="badge badge-${b.payment_status.toLowerCase()}">${esc(b.payment_status)}</span></td>
+          <td><button class="btn btn-sm" data-vbill="${b.bill_id}">View</button></td>
+        </tr>`).join("")
+      : `<tr><td colspan="9" class="muted" style="text-align:center;padding:16px">No bills available.</td></tr>`;
+    $("vBillsBody").querySelectorAll("[data-vbill]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const b = await api(`/api/shared/${state.activeOwnerId}/sales/${btn.dataset.vbill}`);
+        openModal(`ESTIMATED BILL (Read-Only) — ${b.bill_number}`, `
+          <div class="tbl-wrap" style="margin-bottom:10px"><table>
+            <thead><tr><th>Product</th><th>Batch</th><th>Exp</th><th class="num">Qty</th><th class="num">Bonus%</th><th class="num">MRP</th><th class="num">PTR</th><th class="num">Amount</th></tr></thead>
+            <tbody>${(b.items || []).map((it) => `<tr><td>${esc(it.product_name_snapshot)}</td><td class="mono">${esc(it.batch_no_snapshot || "-")}</td><td>${esc(it.expiry_snapshot || "-")}</td><td class="num">${fmtQty(it.qty)}</td><td class="num">${it.bonus_pct || 0}%</td><td class="num">${money(it.mrp_snapshot)}</td><td class="num">${money(it.ptr)}</td><td class="num">${money(it.line_total)}</td></tr>`).join("")}</tbody>
+          </table></div>
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <strong>Net: ${money(b.net_total)} | Paid: ${money(b.amount_paid)} | Due: ${money(b.balance_due)}</strong>
+            <a class="btn btn-primary btn-sm" href="/api/shared/${state.activeOwnerId}/sales/${b.bill_id}/pdf" target="_blank" rel="noopener">Open PDF</a>
+          </div>
+        `);
+      })
+    );
+  }
+
+  (async function boot() {
+    try {
+      const auth = await api("/api/auth/status");
+      if (!auth.google_oauth_enabled) $("btnGoogleSignInShared").style.display = "none";
+      if (!auth.authenticated || !auth.user) {
+        $("viewerEmailBadge").textContent = "Signed Out";
+        $("sharedAuthNotice").style.display = "block";
+        return;
+      }
+      state.viewerEmail = auth.user.email || auth.user.username || "";
+      $("viewerEmailBadge").textContent = state.viewerEmail || auth.user.display_name;
+      $("sharedAppContent").style.display = "block";
+      await Promise.all([loadSharedWithMe(), loadMySharing()]);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  })();
+})();

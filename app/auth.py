@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import APP_CACHE_DIR, APP_PASSCODE, SESSION_SECRET
+from .crypto import decrypt_secret, encrypt_secret
 from .gdrive_client import GoogleDriveClient
 
 USERS_CACHE_FILE = APP_CACHE_DIR / "users_cache.json"
@@ -56,18 +57,29 @@ def verify_password(password: str, stored: str) -> bool:
         return False
 
 
-def create_session_token(user: dict[str, Any]) -> str:
-    payload = {
+def create_session_token(user: dict[str, Any], google_refresh_token: str = "") -> str:
+    payload: dict[str, Any] = {
         "uid": user["user_id"],
         "tid": user["tenant_id"],
         "uname": user["username"],
+        "email": user.get("email") or (user["username"] if "@" in user["username"] else ""),
         "name": user.get("display_name") or user["username"],
         "role": user.get("role", "OWNER"),
+        "drive_mode": user.get("drive_mode", "master_drive"),
         "exp": int(time.time()) + SESSION_MAX_AGE,
     }
+    if google_refresh_token:
+        # Encrypted inside the user's own HttpOnly cookie (never persisted to server unless they opt in to sharing!)
+        payload["ert"] = encrypt_secret(google_refresh_token)
     raw = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8")).decode("ascii").rstrip("=")
     sig = hmac.new(_signing_key(), raw.encode("ascii"), hashlib.sha256).hexdigest()
     return f"{raw}.{sig}"
+
+
+def get_session_refresh_token(session: dict[str, Any] | None) -> str:
+    if not session or not session.get("ert"):
+        return ""
+    return decrypt_secret(session["ert"])
 
 
 def verify_session_token(token: str) -> dict[str, Any] | None:
