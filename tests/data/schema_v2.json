@@ -1,0 +1,1279 @@
+{
+ "files": {
+  "_system/state.json": {
+   "schema_version": 2,
+   "last_event_seq": 15,
+   "snapshot_event_seq": 15,
+   "counters": {
+    "company_id": 1,
+    "stockist_id": 1,
+    "party_id": 2,
+    "product_id": 4,
+    "doc_id": 1,
+    "image_id": 1,
+    "line_id": 4,
+    "lot_id": 4,
+    "bill_id": 2,
+    "bill_number": 2,
+    "sale_item_id": 6,
+    "payment_id": 4,
+    "credit_note_no": 1,
+    "movement_id": 12,
+    "usage_id": 1
+   },
+   "settings": {
+    "business_name": "Test Pharma",
+    "business_address": "",
+    "business_phone": "",
+    "business_gstin": "27ABCDE1234F1Z5",
+    "business_dl_no": "",
+    "payment_footer": "This is an Estimated Bill issued for payment settlement."
+   },
+   "companies": {
+    "1": {
+     "company_id": 1,
+     "name": "Cipla",
+     "normalized_name": "cipla",
+     "phone": "0221234567",
+     "gstin": "",
+     "dl_no": "",
+     "address": "",
+     "notes": "",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    }
+   },
+   "stockists": {
+    "1": {
+     "stockist_id": 1,
+     "name": "Raj Medical",
+     "normalized_name": "raj medical",
+     "phone": "9876500001",
+     "gstin": "27ABCDE1234F1Z5",
+     "dl_no": "20B-1/21B-1",
+     "address": "",
+     "notes": "",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    }
+   },
+   "parties": {
+    "1": {
+     "party_id": 1,
+     "name": "Dr Rao",
+     "normalized_name": "dr rao",
+     "clinic_name": "City Clinic",
+     "phone": "9876500002",
+     "gstin": "",
+     "dl_no": "",
+     "address": "",
+     "notes": "",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    "2": {
+     "party_id": 2,
+     "name": "Apollo",
+     "normalized_name": "apollo",
+     "phone": "9876500003",
+     "gstin": "",
+     "address": "",
+     "notes": "",
+     "created_at": "2026-12-30T20:44:34+00:00",
+     "clinic_name": ""
+    }
+   },
+   "products": {
+    "1": {
+     "product_id": 1,
+     "canonical_name": "Dolo 650",
+     "normalized_name": "dolo 650",
+     "company_id": 1,
+     "manufacturer": "Cipla",
+     "hsn_code": "3004",
+     "pack_size": "15s",
+     "category": "",
+     "aliases": [],
+     "created_at": "2026-12-30T20:44:34+00:00",
+     "updated_at": "2026-12-30T20:44:34+00:00"
+    },
+    "2": {
+     "product_id": 2,
+     "canonical_name": "Azithral 500",
+     "normalized_name": "azithral 500",
+     "company_id": 1,
+     "manufacturer": "Cipla",
+     "hsn_code": "3004",
+     "pack_size": "10x10",
+     "category": "",
+     "aliases": [],
+     "created_at": "2026-12-30T20:44:34+00:00",
+     "updated_at": "2026-12-30T20:44:34+00:00"
+    },
+    "3": {
+     "product_id": 3,
+     "canonical_name": "Pan D",
+     "normalized_name": "pan d",
+     "company_id": 1,
+     "manufacturer": "Cipla",
+     "hsn_code": "3004",
+     "pack_size": "10x10",
+     "category": "",
+     "aliases": [],
+     "created_at": "2026-12-30T20:44:34+00:00",
+     "updated_at": "2026-12-30T20:44:34+00:00"
+    },
+    "4": {
+     "product_id": 4,
+     "canonical_name": "Old Syrup",
+     "normalized_name": "old syrup",
+     "company_id": 1,
+     "manufacturer": "Cipla",
+     "hsn_code": "3004",
+     "pack_size": "10x10",
+     "category": "",
+     "aliases": [],
+     "created_at": "2026-12-30T20:44:34+00:00",
+     "updated_at": "2026-12-30T20:44:34+00:00"
+    }
+   },
+   "source_documents": {
+    "1": {
+     "doc_id": 1,
+     "company_id": 1,
+     "stockist_id": 1,
+     "company_name_raw": "Cipla",
+     "stockist_name_raw": "Raj Medical",
+     "bill_no": "C-100",
+     "bill_date": "2026-05-02",
+     "document_type": "mixed",
+     "entry_mode": "AI",
+     "ai_provider": "gemini",
+     "ai_model": "flash",
+     "subtotal": 3831.8,
+     "discount_total": 0.0,
+     "tax_total": 0.0,
+     "grand_total": 3831.8,
+     "notes": "",
+     "raw_ai_json": "{\"seen\": [\"x\", \"x\", \"x\"]}",
+     "extra_fields": {
+      "Transport": "By road"
+     },
+     "created_at": "2026-12-30T20:44:34+00:00"
+    }
+   },
+   "source_document_images": {
+    "1": {
+     "image_id": 1,
+     "doc_id": 1,
+     "original_filename": "bill.jpg",
+     "stored_rel_path": "2026-05/Cipla_C-100_abc123/photo_1.jpg",
+     "content_type": "image/jpeg",
+     "size_bytes": 11,
+     "created_at": "2026-12-30T20:44:34+00:00"
+    }
+   },
+   "source_document_items": {
+    "1": {
+     "line_id": 1,
+     "doc_id": 1,
+     "product_id": 1,
+     "product_name_raw": "Dolo 650",
+     "manufacturer_raw": "Cipla",
+     "hsn_code": "3004",
+     "pack_size": "10x10",
+     "batch_no": "D1",
+     "expiry_raw": "05/2030",
+     "expiry_norm": "2030-05",
+     "qty": 100.0,
+     "free_qty": 10.0,
+     "mrp": 21.5,
+     "purchase_rate": 10.0,
+     "sale_rate": 15.15,
+     "discount_pct": 0.0,
+     "gst_pct": 12.0,
+     "line_total": 1120.0,
+     "extra_fields": {},
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    "2": {
+     "line_id": 2,
+     "doc_id": 1,
+     "product_id": 2,
+     "product_name_raw": "Azithral 500",
+     "manufacturer_raw": "Cipla",
+     "hsn_code": "3004",
+     "pack_size": "10x10",
+     "batch_no": "A1",
+     "expiry_raw": "31/05/2027",
+     "expiry_norm": "31/05/2027",
+     "qty": 40.0,
+     "free_qty": 0.0,
+     "mrp": 99.99,
+     "purchase_rate": 50.5,
+     "sale_rate": 71.43,
+     "discount_pct": 0.0,
+     "gst_pct": 12.0,
+     "line_total": 2262.4,
+     "extra_fields": {},
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    "3": {
+     "line_id": 3,
+     "doc_id": 1,
+     "product_id": 3,
+     "product_name_raw": "Pan D",
+     "manufacturer_raw": "Cipla",
+     "hsn_code": "3004",
+     "pack_size": "10x10",
+     "batch_no": "P1",
+     "expiry_raw": "MAY2027",
+     "expiry_norm": "MAY2027",
+     "qty": 30.0,
+     "free_qty": 0.0,
+     "mrp": 21.5,
+     "purchase_rate": 10.0,
+     "sale_rate": 15.15,
+     "discount_pct": 0.0,
+     "gst_pct": 5.0,
+     "line_total": 315.0,
+     "extra_fields": {},
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    "4": {
+     "line_id": 4,
+     "doc_id": 1,
+     "product_id": 4,
+     "product_name_raw": "Old Syrup",
+     "manufacturer_raw": "Cipla",
+     "hsn_code": "3004",
+     "pack_size": "10x10",
+     "batch_no": "S1",
+     "expiry_raw": "01/2020",
+     "expiry_norm": "2020-01",
+     "qty": 12.0,
+     "free_qty": 0.0,
+     "mrp": 21.5,
+     "purchase_rate": 10.0,
+     "sale_rate": 15.15,
+     "discount_pct": 0.0,
+     "gst_pct": 12.0,
+     "line_total": 134.4,
+     "extra_fields": {},
+     "created_at": "2026-12-30T20:44:34+00:00"
+    }
+   },
+   "stock_lots": {
+    "1": {
+     "lot_id": 1,
+     "product_id": 1,
+     "stockist_id": 1,
+     "company_id": 1,
+     "source_doc_id": 1,
+     "source_line_id": 1,
+     "batch_no": "D1",
+     "expiry_raw": "05/2030",
+     "expiry_norm": "2030-05",
+     "purchase_rate": 10.0,
+     "mrp": 21.5,
+     "sale_rate": 15.15,
+     "discount_pct": 0.0,
+     "gst_pct": 12.0,
+     "pack_size": "10x10",
+     "hsn_code": "3004",
+     "initial_qty": 100.0,
+     "free_qty": 10.0,
+     "extra_fields": {},
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    "2": {
+     "lot_id": 2,
+     "product_id": 2,
+     "stockist_id": 1,
+     "company_id": 1,
+     "source_doc_id": 1,
+     "source_line_id": 2,
+     "batch_no": "A1",
+     "expiry_raw": "31/05/2027",
+     "expiry_norm": "31/05/2027",
+     "purchase_rate": 50.5,
+     "mrp": 99.99,
+     "sale_rate": 71.43,
+     "discount_pct": 0.0,
+     "gst_pct": 12.0,
+     "pack_size": "10x10",
+     "hsn_code": "3004",
+     "initial_qty": 40.0,
+     "free_qty": 0.0,
+     "extra_fields": {},
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    "3": {
+     "lot_id": 3,
+     "product_id": 3,
+     "stockist_id": 1,
+     "company_id": 1,
+     "source_doc_id": 1,
+     "source_line_id": 3,
+     "batch_no": "P1",
+     "expiry_raw": "MAY2027",
+     "expiry_norm": "MAY2027",
+     "purchase_rate": 10.0,
+     "mrp": 22.0,
+     "sale_rate": 15.15,
+     "discount_pct": 0.0,
+     "gst_pct": 5.0,
+     "pack_size": "10x10",
+     "hsn_code": "3004",
+     "initial_qty": 30.0,
+     "free_qty": 0.0,
+     "extra_fields": {},
+     "created_at": "2026-12-30T20:44:34+00:00",
+     "rack_location": "R2",
+     "modification_log": [
+      {
+       "edited_at": "2026-12-30T20:44:34+00:00",
+       "edited_by": "Owner",
+       "reason": "relabelled",
+       "changes": [
+        "MRP: 21.50 -> 22.00",
+        "Rack: - -> R2"
+       ]
+      }
+     ]
+    },
+    "4": {
+     "lot_id": 4,
+     "product_id": 4,
+     "stockist_id": 1,
+     "company_id": 1,
+     "source_doc_id": 1,
+     "source_line_id": 4,
+     "batch_no": "S1",
+     "expiry_raw": "01/2020",
+     "expiry_norm": "2020-01",
+     "purchase_rate": 10.0,
+     "mrp": 21.5,
+     "sale_rate": 15.15,
+     "discount_pct": 0.0,
+     "gst_pct": 12.0,
+     "pack_size": "10x10",
+     "hsn_code": "3004",
+     "initial_qty": 12.0,
+     "free_qty": 0.0,
+     "extra_fields": {},
+     "created_at": "2026-12-30T20:44:34+00:00"
+    }
+   },
+   "sale_bills": {
+    "1": {
+     "bill_id": 1,
+     "bill_number": "EB-2026-0001",
+     "bill_title": "ESTIMATED BILL",
+     "stockist_id": 1,
+     "party_id": 1,
+     "bill_date": "2026-05-03",
+     "tax_mode": "INTRA",
+     "subtotal": 334.29,
+     "bonus_total": 12.0,
+     "discount_total": 9.84,
+     "tax_total": 37.5,
+     "net_total": 349.95,
+     "credit_total": 0.0,
+     "credit_notes": [],
+     "amount_paid": 100.0,
+     "payment_status": "PARTIAL",
+     "payments": [
+      {
+       "payment_id": 1,
+       "date": "2026-05-03",
+       "amount": 100.0,
+       "method": "UPI",
+       "reference": "",
+       "note": "Initial payment on bill creation",
+       "recorded_by": "Owner",
+       "is_reversal": false,
+       "reverses_payment_id": null,
+       "created_at": "2026-12-30T20:44:34+00:00"
+      }
+     ],
+     "revision_no": 2,
+     "modification_log": [
+      {
+       "revision_no": 2,
+       "modified_at": "2026-12-30T20:44:34+00:00",
+       "modified_by": "Owner",
+       "reason": "Rate corrected",
+       "prev_net_total": 336.23,
+       "new_net_total": 349.95,
+       "changes": [
+        "Net Total: Rs.336.23 -> Rs.349.95",
+        "Removed/Before: Dolo 650 (Lot#1 B:D1) qty=7.0, bonus=10.0%, MRP=21.5, PTR=15.15, disc=2.5%, gst=12.0% = 104.23",
+        "Added/After: Dolo 650 (Lot#1 B:D1) qty=8.0, bonus=10.0%, MRP=21.5, PTR=15.0, disc=2.5%, gst=12.0% = 117.94"
+       ]
+      }
+     ],
+     "notes": "",
+     "is_void": 0,
+     "void_reason": "",
+     "pdf_rel_path": "2026-05/EB-2026-0001_Dr-Rao.pdf",
+     "created_by": "Owner",
+     "created_at": "2026-12-30T20:44:34+00:00",
+     "updated_at": "2026-12-30T20:44:34+00:00"
+    },
+    "2": {
+     "bill_id": 2,
+     "bill_number": "EB-2026-0002",
+     "bill_title": "ESTIMATED BILL",
+     "stockist_id": 1,
+     "party_id": 2,
+     "bill_date": "2026-05-04",
+     "tax_mode": "INTRA",
+     "subtotal": 227.25,
+     "bonus_total": 0.0,
+     "discount_total": 0.0,
+     "tax_total": 21.97,
+     "net_total": 249.22,
+     "credit_total": 83.78,
+     "credit_notes": [
+      {
+       "cn_number": "CN-2026-0001",
+       "date": "2026-12-31",
+       "amount": 83.78,
+       "reason": "unsold",
+       "recorded_by": "Owner",
+       "items": [
+        {
+         "sale_item_id": 3,
+         "lot_id": 1,
+         "product_name": "Dolo 650",
+         "batch_no": "D1",
+         "qty": 4.0,
+         "condition": "SALEABLE",
+         "credit_amount": 67.87
+        },
+        {
+         "sale_item_id": 4,
+         "lot_id": 3,
+         "product_name": "Pan D",
+         "batch_no": "P1",
+         "qty": 1.0,
+         "condition": "DAMAGED",
+         "credit_amount": 15.91
+        }
+       ],
+       "created_at": "2026-12-30T20:44:34+00:00"
+      }
+     ],
+     "amount_paid": 20.0,
+     "payment_status": "PARTIAL",
+     "payments": [
+      {
+       "payment_id": 2,
+       "date": "2026-05-05",
+       "amount": 50.0,
+       "method": "Cheque",
+       "reference": "000123",
+       "note": "part",
+       "recorded_by": "Owner",
+       "is_reversal": false,
+       "reverses_payment_id": null,
+       "created_at": "2026-12-30T20:44:34+00:00"
+      },
+      {
+       "payment_id": 3,
+       "date": "2026-05-06",
+       "amount": 20.0,
+       "method": "Cash",
+       "reference": "",
+       "note": "",
+       "recorded_by": "Owner",
+       "is_reversal": false,
+       "reverses_payment_id": null,
+       "created_at": "2026-12-30T20:44:34+00:00"
+      },
+      {
+       "payment_id": 4,
+       "date": "2026-12-31",
+       "amount": -50.0,
+       "method": "Cheque",
+       "reference": "REV#2",
+       "note": "Reversal of #2: bounced",
+       "recorded_by": "Owner",
+       "is_reversal": true,
+       "reverses_payment_id": 2,
+       "created_at": "2026-12-30T20:44:34+00:00"
+      }
+     ],
+     "revision_no": 1,
+     "modification_log": [],
+     "notes": "",
+     "is_void": 0,
+     "void_reason": "",
+     "pdf_rel_path": "2026-05/EB-2026-0002_Apollo.pdf",
+     "created_by": "Owner",
+     "created_at": "2026-12-30T20:44:34+00:00",
+     "updated_at": "2026-12-30T20:44:34+00:00"
+    }
+   },
+   "sale_bill_items": {
+    "3": {
+     "sale_item_id": 3,
+     "lot_id": 1,
+     "product_id": 1,
+     "product_name_snapshot": "Dolo 650",
+     "hsn_snapshot": "3004",
+     "pack_snapshot": "10x10",
+     "batch_no_snapshot": "D1",
+     "expiry_snapshot": "2030-05",
+     "mrp_snapshot": 21.5,
+     "qty": 10.0,
+     "bonus_pct": 0.0,
+     "bonus_amount": 0.0,
+     "ptr": 15.15,
+     "discount_pct": 0.0,
+     "gst_pct": 12.0,
+     "line_total": 169.68,
+     "bill_id": 2
+    },
+    "4": {
+     "sale_item_id": 4,
+     "lot_id": 3,
+     "product_id": 3,
+     "product_name_snapshot": "Pan D",
+     "hsn_snapshot": "3004",
+     "pack_snapshot": "10x10",
+     "batch_no_snapshot": "P1",
+     "expiry_snapshot": "MAY2027",
+     "mrp_snapshot": 21.5,
+     "qty": 5.0,
+     "bonus_pct": 0.0,
+     "bonus_amount": 0.0,
+     "ptr": 15.15,
+     "discount_pct": 0.0,
+     "gst_pct": 5.0,
+     "line_total": 79.54,
+     "bill_id": 2
+    },
+    "5": {
+     "sale_item_id": 5,
+     "lot_id": 1,
+     "product_id": 1,
+     "product_name_snapshot": "Dolo 650",
+     "hsn_snapshot": "3004",
+     "pack_snapshot": "10x10",
+     "batch_no_snapshot": "D1",
+     "expiry_snapshot": "2030-05",
+     "mrp_snapshot": 21.5,
+     "qty": 8.0,
+     "bonus_pct": 10.0,
+     "bonus_amount": 12.0,
+     "ptr": 15.0,
+     "discount_pct": 2.5,
+     "gst_pct": 12.0,
+     "line_total": 117.94,
+     "bill_id": 1
+    },
+    "6": {
+     "sale_item_id": 6,
+     "lot_id": 2,
+     "product_id": 2,
+     "product_name_snapshot": "Azithral 500",
+     "hsn_snapshot": "3004",
+     "pack_snapshot": "10x10",
+     "batch_no_snapshot": "A1",
+     "expiry_snapshot": "31/05/2027",
+     "mrp_snapshot": 99.99,
+     "qty": 3.0,
+     "bonus_pct": 0.0,
+     "bonus_amount": 0.0,
+     "ptr": 71.43,
+     "discount_pct": 3.33,
+     "gst_pct": 12.0,
+     "line_total": 232.01,
+     "bill_id": 1
+    }
+   },
+   "stock_movements": [
+    {
+     "movement_id": 1,
+     "lot_id": 1,
+     "movement_type": "IN",
+     "qty_delta": 110.0,
+     "source_doc_id": 1,
+     "sale_bill_id": null,
+     "reason": "Intake #1 (AI)",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 2,
+     "lot_id": 2,
+     "movement_type": "IN",
+     "qty_delta": 40.0,
+     "source_doc_id": 1,
+     "sale_bill_id": null,
+     "reason": "Intake #1 (AI)",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 3,
+     "lot_id": 3,
+     "movement_type": "IN",
+     "qty_delta": 30.0,
+     "source_doc_id": 1,
+     "sale_bill_id": null,
+     "reason": "Intake #1 (AI)",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 4,
+     "lot_id": 4,
+     "movement_type": "IN",
+     "qty_delta": 12.0,
+     "source_doc_id": 1,
+     "sale_bill_id": null,
+     "reason": "Intake #1 (AI)",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 5,
+     "lot_id": 1,
+     "movement_type": "OUT",
+     "qty_delta": -7.0,
+     "source_doc_id": null,
+     "sale_bill_id": 1,
+     "reason": "Sold on EB-2026-0001",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 6,
+     "lot_id": 2,
+     "movement_type": "OUT",
+     "qty_delta": -3.0,
+     "source_doc_id": null,
+     "sale_bill_id": 1,
+     "reason": "Sold on EB-2026-0001",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 7,
+     "lot_id": 1,
+     "movement_type": "OUT",
+     "qty_delta": -10.0,
+     "source_doc_id": null,
+     "sale_bill_id": 2,
+     "reason": "Sold on EB-2026-0002",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 8,
+     "lot_id": 3,
+     "movement_type": "OUT",
+     "qty_delta": -5.0,
+     "source_doc_id": null,
+     "sale_bill_id": 2,
+     "reason": "Sold on EB-2026-0002",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 9,
+     "lot_id": 1,
+     "movement_type": "EDIT_OUT",
+     "qty_delta": -1.0,
+     "source_doc_id": null,
+     "sale_bill_id": 1,
+     "reason": "Modified EB-2026-0001 (Rev #2): Rate corrected",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 10,
+     "lot_id": 1,
+     "movement_type": "SALE_RETURN",
+     "qty_delta": 4.0,
+     "source_doc_id": null,
+     "sale_bill_id": 2,
+     "reason": "CN-2026-0001 (SALEABLE): unsold",
+     "recorded_by": "Owner",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 11,
+     "lot_id": 3,
+     "movement_type": "SALE_RETURN",
+     "qty_delta": 1.0,
+     "source_doc_id": null,
+     "sale_bill_id": 2,
+     "reason": "CN-2026-0001 (DAMAGED): unsold",
+     "recorded_by": "Owner",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 12,
+     "lot_id": 3,
+     "movement_type": "WRITE_OFF",
+     "qty_delta": -1.0,
+     "source_doc_id": null,
+     "sale_bill_id": 2,
+     "reason_code": "DAMAGED",
+     "reason": "[DAMAGED] Returned on CN-2026-0001: unsold",
+     "unit_cost": 10.0,
+     "loss_value": 10.0,
+     "recorded_by": "Owner",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    }
+   ],
+   "ai_usage_log": [
+    {
+     "usage_id": 1,
+     "provider": "gemini",
+     "model": "flash",
+     "input_tokens": 100,
+     "output_tokens": 50,
+     "estimated_cost_usd": 0.0,
+     "status": "OK",
+     "error_message": "",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    }
+   ],
+   "updated_at": "2026-12-30T20:44:34+00:00"
+  },
+  "_system/events/00000016_ac39f7a11605.json": {
+   "schema_version": 2,
+   "seq": 16,
+   "event_id": "ac39f7a11605",
+   "type": "sale_created",
+   "timestamp": "2026-12-30T20:44:35+00:00",
+   "payload": {
+    "new_entities": [
+     [
+      "parties",
+      "party_id",
+      {
+       "party_id": 3,
+       "name": "Walk-in",
+       "normalized_name": "walk-in",
+       "phone": "",
+       "gstin": "",
+       "address": "",
+       "notes": "",
+       "created_at": "2026-12-30T20:44:35+00:00",
+       "clinic_name": ""
+      }
+     ]
+    ],
+    "bill": {
+     "bill_id": 3,
+     "bill_number": "EB-2026-0003",
+     "bill_title": "ESTIMATED BILL",
+     "stockist_id": 1,
+     "party_id": 3,
+     "bill_date": "2026-06-01",
+     "tax_mode": "INTER",
+     "subtotal": 15.15,
+     "bonus_total": 0.0,
+     "discount_total": 0.0,
+     "tax_total": 0.0,
+     "net_total": 15.15,
+     "credit_total": 0.0,
+     "credit_notes": [],
+     "amount_paid": 15.15,
+     "payment_status": "PAID",
+     "payments": [
+      {
+       "payment_id": 5,
+       "date": "2026-06-01",
+       "amount": 15.15,
+       "method": "Cash",
+       "reference": "",
+       "note": "Initial payment on bill creation",
+       "recorded_by": "Owner",
+       "is_reversal": false,
+       "reverses_payment_id": null,
+       "created_at": "2026-12-30T20:44:35+00:00"
+      }
+     ],
+     "revision_no": 1,
+     "modification_log": [],
+     "notes": "",
+     "is_void": 0,
+     "void_reason": "",
+     "pdf_rel_path": "2026-06/EB-2026-0003_Walk-in.pdf",
+     "created_by": "Owner",
+     "created_at": "2026-12-30T20:44:35+00:00",
+     "updated_at": "2026-12-30T20:44:35+00:00"
+    },
+    "items": [
+     {
+      "sale_item_id": 7,
+      "lot_id": 1,
+      "product_id": 1,
+      "product_name_snapshot": "Dolo 650",
+      "hsn_snapshot": "3004",
+      "pack_snapshot": "10x10",
+      "batch_no_snapshot": "D1",
+      "expiry_snapshot": "2030-05",
+      "mrp_snapshot": 21.5,
+      "qty": 1.0,
+      "bonus_pct": 0.0,
+      "bonus_amount": 0.0,
+      "ptr": 15.15,
+      "discount_pct": 0.0,
+      "gst_pct": 0.0,
+      "line_total": 15.15,
+      "bill_id": 3
+     }
+    ],
+    "movements": [
+     {
+      "movement_id": 13,
+      "lot_id": 1,
+      "movement_type": "OUT",
+      "qty_delta": -1.0,
+      "source_doc_id": null,
+      "sale_bill_id": 3,
+      "reason": "Sold on EB-2026-0003",
+      "created_at": "2026-12-30T20:44:35+00:00"
+     }
+    ],
+    "counters": {
+     "company_id": 1,
+     "stockist_id": 1,
+     "party_id": 3,
+     "product_id": 4,
+     "doc_id": 1,
+     "image_id": 1,
+     "line_id": 4,
+     "lot_id": 4,
+     "bill_id": 3,
+     "bill_number": 3,
+     "sale_item_id": 7,
+     "payment_id": 5,
+     "credit_note_no": 1,
+     "movement_id": 13,
+     "usage_id": 1
+    }
+   }
+  },
+  "_system/events/00000019_9e0e51ae8d50.json": {
+   "schema_version": 2,
+   "seq": 19,
+   "event_id": "9e0e51ae8d50",
+   "type": "stock_adjusted",
+   "timestamp": "2026-12-30T20:44:35+00:00",
+   "payload": {
+    "movement": {
+     "movement_id": 16,
+     "lot_id": 1,
+     "movement_type": "ADJUST",
+     "qty_delta": -2.0,
+     "source_doc_id": null,
+     "sale_bill_id": null,
+     "reason": "count",
+     "created_at": "2026-12-30T20:44:35+00:00"
+    }
+   }
+  },
+  "_system/events/00000017_3a11dd98dea6.json": {
+   "schema_version": 2,
+   "seq": 17,
+   "event_id": "3a11dd98dea6",
+   "type": "sale_created",
+   "timestamp": "2026-12-30T20:44:35+00:00",
+   "payload": {
+    "new_entities": [],
+    "bill": {
+     "bill_id": 4,
+     "bill_number": "EB-2026-0004",
+     "bill_title": "ESTIMATED BILL",
+     "stockist_id": 1,
+     "party_id": 1,
+     "bill_date": "2026-06-02",
+     "tax_mode": "INTRA",
+     "subtotal": 142.86,
+     "bonus_total": 0.0,
+     "discount_total": 0.0,
+     "tax_total": 17.14,
+     "net_total": 160.0,
+     "credit_total": 0.0,
+     "credit_notes": [],
+     "amount_paid": 0.0,
+     "payment_status": "UNPAID",
+     "payments": [],
+     "revision_no": 1,
+     "modification_log": [],
+     "notes": "",
+     "is_void": 0,
+     "void_reason": "",
+     "pdf_rel_path": "2026-06/EB-2026-0004_Dr-Rao.pdf",
+     "created_by": "Owner",
+     "created_at": "2026-12-30T20:44:35+00:00",
+     "updated_at": "2026-12-30T20:44:35+00:00"
+    },
+    "items": [
+     {
+      "sale_item_id": 8,
+      "lot_id": 2,
+      "product_id": 2,
+      "product_name_snapshot": "Azithral 500",
+      "hsn_snapshot": "3004",
+      "pack_snapshot": "10x10",
+      "batch_no_snapshot": "A1",
+      "expiry_snapshot": "31/05/2027",
+      "mrp_snapshot": 99.99,
+      "qty": 2.0,
+      "bonus_pct": 0.0,
+      "bonus_amount": 0.0,
+      "ptr": 71.43,
+      "discount_pct": 0.0,
+      "gst_pct": 12.0,
+      "line_total": 160.0,
+      "bill_id": 4
+     }
+    ],
+    "movements": [
+     {
+      "movement_id": 14,
+      "lot_id": 2,
+      "movement_type": "OUT",
+      "qty_delta": -2.0,
+      "source_doc_id": null,
+      "sale_bill_id": 4,
+      "reason": "Sold on EB-2026-0004",
+      "created_at": "2026-12-30T20:44:35+00:00"
+     }
+    ],
+    "counters": {
+     "company_id": 1,
+     "stockist_id": 1,
+     "party_id": 3,
+     "product_id": 4,
+     "doc_id": 1,
+     "image_id": 1,
+     "line_id": 4,
+     "lot_id": 4,
+     "bill_id": 4,
+     "bill_number": 4,
+     "sale_item_id": 8,
+     "payment_id": 5,
+     "credit_note_no": 1,
+     "movement_id": 14,
+     "usage_id": 1
+    }
+   }
+  },
+  "_system/events/00000018_a5c7841135e4.json": {
+   "schema_version": 2,
+   "seq": 18,
+   "event_id": "a5c7841135e4",
+   "type": "sale_voided",
+   "timestamp": "2026-12-30T20:44:35+00:00",
+   "payload": {
+    "bill_id": 4,
+    "void_reason": "wrong party (by Owner)",
+    "updated_at": "2026-12-30T20:44:35+00:00",
+    "movements": [
+     {
+      "movement_id": 15,
+      "lot_id": 2,
+      "movement_type": "VOID_RETURN",
+      "qty_delta": 2.0,
+      "source_doc_id": null,
+      "sale_bill_id": 4,
+      "reason": "Voided EB-2026-0004 by Owner: wrong party",
+      "created_at": "2026-12-30T20:44:35+00:00"
+     }
+    ],
+    "max_movement_id": 15
+   }
+  },
+  "_system/events/00000020_cdf2617a92ca.json": {
+   "schema_version": 2,
+   "seq": 20,
+   "event_id": "cdf2617a92ca",
+   "type": "lot_modified",
+   "timestamp": "2026-12-30T20:44:35+00:00",
+   "payload": {
+    "new_entities": [],
+    "new_or_updated_products": [],
+    "lot": {
+     "lot_id": 4,
+     "product_id": 4,
+     "stockist_id": 1,
+     "company_id": 1,
+     "source_doc_id": 1,
+     "source_line_id": 4,
+     "batch_no": "S1",
+     "expiry_raw": "01/2020",
+     "expiry_norm": "2020-01",
+     "purchase_rate": 10.0,
+     "mrp": 21.5,
+     "sale_rate": 15.15,
+     "discount_pct": 0.0,
+     "gst_pct": 12.0,
+     "pack_size": "10x10",
+     "hsn_code": "3004",
+     "initial_qty": 12.0,
+     "free_qty": 0.0,
+     "extra_fields": {},
+     "created_at": "2026-12-30T20:44:34+00:00",
+     "is_disposed": true,
+     "disposal_reason_code": "EXPIRED",
+     "disposed_at": "2026-12-30T20:44:35+00:00",
+     "modification_log": [
+      {
+       "edited_at": "2026-12-30T20:44:35+00:00",
+       "edited_by": "Owner",
+       "reason": "[EXPIRED] old stock",
+       "changes": [
+        "Write-off (EXPIRED): 12.0 units removed (Qty 12.0 -> 0.0, Loss Rs.120.00)"
+       ]
+      }
+     ]
+    },
+    "movement": {
+     "movement_id": 17,
+     "lot_id": 4,
+     "movement_type": "WRITE_OFF",
+     "qty_delta": -12.0,
+     "source_doc_id": null,
+     "sale_bill_id": null,
+     "reason_code": "EXPIRED",
+     "reason": "[EXPIRED] old stock",
+     "unit_cost": 10.0,
+     "loss_value": 120.0,
+     "recorded_by": "Owner",
+     "created_at": "2026-12-30T20:44:35+00:00"
+    },
+    "counters": {
+     "movement_id": 17
+    }
+   }
+  },
+  "_system/events/00000021_355c1ac48ebe.json": {
+   "schema_version": 2,
+   "seq": 21,
+   "event_id": "355c1ac48ebe",
+   "type": "intake_committed",
+   "timestamp": "2026-12-30T20:44:35+00:00",
+   "payload": {
+    "new_entities": [
+     [
+      "stockists",
+      "stockist_id",
+      {
+       "stockist_id": 2,
+       "name": "New Stockist",
+       "normalized_name": "new stockist",
+       "phone": "",
+       "gstin": "",
+       "address": "",
+       "notes": "",
+       "created_at": "2026-12-30T20:44:35+00:00"
+      }
+     ],
+     [
+      "companies",
+      "company_id",
+      {
+       "company_id": 2,
+       "name": "Micro",
+       "normalized_name": "micro",
+       "phone": "",
+       "gstin": "",
+       "address": "",
+       "notes": "",
+       "created_at": "2026-12-30T20:44:35+00:00"
+      }
+     ]
+    ],
+    "new_or_updated_products": [],
+    "doc": {
+     "doc_id": 2,
+     "company_id": 2,
+     "stockist_id": 2,
+     "company_name_raw": "Micro",
+     "stockist_name_raw": "New Stockist",
+     "bill_no": "M-7",
+     "bill_date": "2026-06-03",
+     "document_type": "mixed",
+     "entry_mode": "MANUAL",
+     "ai_provider": "",
+     "ai_model": "",
+     "subtotal": 224.0,
+     "discount_total": 0.0,
+     "tax_total": 0.0,
+     "grand_total": 224.0,
+     "notes": "",
+     "raw_ai_json": "",
+     "extra_fields": {},
+     "created_at": "2026-12-30T20:44:35+00:00"
+    },
+    "images": [],
+    "lines": [
+     {
+      "line_id": 5,
+      "doc_id": 2,
+      "product_id": 1,
+      "product_name_raw": "Dolo 650",
+      "manufacturer_raw": "Micro",
+      "hsn_code": "3004",
+      "pack_size": "10x10",
+      "batch_no": "D2",
+      "expiry_raw": "2031-01",
+      "expiry_norm": "2031-01",
+      "qty": 20.0,
+      "free_qty": 0.0,
+      "mrp": 21.5,
+      "purchase_rate": 10.0,
+      "sale_rate": 15.15,
+      "discount_pct": 0.0,
+      "gst_pct": 12.0,
+      "line_total": 224.0,
+      "extra_fields": {},
+      "created_at": "2026-12-30T20:44:35+00:00"
+     }
+    ],
+    "lots": [
+     {
+      "lot_id": 5,
+      "product_id": 1,
+      "stockist_id": 2,
+      "company_id": 2,
+      "source_doc_id": 2,
+      "source_line_id": 5,
+      "batch_no": "D2",
+      "expiry_raw": "2031-01",
+      "expiry_norm": "2031-01",
+      "purchase_rate": 10.0,
+      "mrp": 21.5,
+      "sale_rate": 15.15,
+      "discount_pct": 0.0,
+      "gst_pct": 12.0,
+      "pack_size": "10x10",
+      "hsn_code": "3004",
+      "initial_qty": 20.0,
+      "free_qty": 0.0,
+      "extra_fields": {},
+      "created_at": "2026-12-30T20:44:35+00:00"
+     }
+    ],
+    "movements": [
+     {
+      "movement_id": 18,
+      "lot_id": 5,
+      "movement_type": "IN",
+      "qty_delta": 20.0,
+      "source_doc_id": 2,
+      "sale_bill_id": null,
+      "reason": "Intake #2 (MANUAL)",
+      "created_at": "2026-12-30T20:44:35+00:00"
+     }
+    ],
+    "counters": {
+     "company_id": 2,
+     "stockist_id": 2,
+     "party_id": 3,
+     "product_id": 4,
+     "doc_id": 2,
+     "image_id": 1,
+     "line_id": 5,
+     "lot_id": 5,
+     "bill_id": 4,
+     "bill_number": 4,
+     "sale_item_id": 8,
+     "payment_id": 5,
+     "credit_note_no": 1,
+     "movement_id": 18,
+     "usage_id": 1
+    }
+   }
+  },
+  "_system/events/00000022_3df4e23756e5.json": {
+   "schema_version": 2,
+   "seq": 22,
+   "event_id": "3df4e23756e5",
+   "type": "catalog_saved",
+   "timestamp": "2026-12-30T20:44:35+00:00",
+   "payload": {
+    "table_key": "parties",
+    "id_col": "party_id",
+    "record": {
+     "party_id": 4,
+     "name": "City Hospital",
+     "normalized_name": "city hospital",
+     "clinic_name": "",
+     "phone": "9876500009",
+     "gstin": "",
+     "dl_no": "",
+     "address": "",
+     "notes": "",
+     "created_at": "2026-12-30T20:44:35+00:00"
+    },
+    "counter_val": 4
+   }
+  }
+ },
+ "expected": {
+  "stock": {
+   "1": 93.0,
+   "2": 37.0,
+   "3": 25.0,
+   "4": 0.0,
+   "5": 20.0
+  },
+  "bills": {
+   "4": {
+    "bill_id": 4,
+    "bill_number": "EB-2026-0004",
+    "net_total": 160.0,
+    "amount_paid": 0.0,
+    "balance_due": 0.0,
+    "payment_status": "VOID",
+    "is_void": 1,
+    "party": "Dr Rao",
+    "lines": [
+     160.0
+    ]
+   },
+   "3": {
+    "bill_id": 3,
+    "bill_number": "EB-2026-0003",
+    "net_total": 15.15,
+    "amount_paid": 15.15,
+    "balance_due": 0.0,
+    "payment_status": "PAID",
+    "is_void": 0,
+    "party": "Walk-in",
+    "lines": [
+     15.15
+    ]
+   },
+   "2": {
+    "bill_id": 2,
+    "bill_number": "EB-2026-0002",
+    "net_total": 249.22,
+    "amount_paid": 20.0,
+    "balance_due": 145.44,
+    "payment_status": "PARTIAL",
+    "is_void": 0,
+    "party": "Apollo",
+    "lines": [
+     169.68,
+     79.54
+    ]
+   },
+   "1": {
+    "bill_id": 1,
+    "bill_number": "EB-2026-0001",
+    "net_total": 349.95,
+    "amount_paid": 100.0,
+    "balance_due": 249.95,
+    "payment_status": "PARTIAL",
+    "is_void": 0,
+    "party": "Dr Rao",
+    "lines": [
+     117.94,
+     232.01
+    ]
+   }
+  },
+  "last_event_seq": 22
+ }
+}

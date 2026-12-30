@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  {{> parts/head.html}}
+  <title>Shared View — Inventory Manager</title>
+  {{MODULES}}
+  <script type="module" src="{{ASSETS}}/js/shared.js"></script>
+</head>
+<body>
+  {{> parts/icons.svg}}
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg></div>
+        <div>
+          <h1>Shared View</h1>
+          <small>Look, but not change</small>
+        </div>
+      </div>
+      <div class="header-right">
+        <span class="muted" id="viewerEmail"></span>
+        <a class="btn btn-sm" href="/">My app</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container" id="app" hidden>
+    <div class="card">
+      <h2 class="card-title"><span>Shared With Me</span><button type="button" class="btn btn-sm" id="btnSharedRefresh">Refresh</button></h2>
+      <div id="sharedList"></div>
+    </div>
+
+    <div class="card card-accent" id="viewer" hidden>
+      <h2 class="card-title">
+        <span><span id="viewerTitle"></span><br><small class="muted" id="viewerOwner"></small></span>
+        <span class="toolbar-group">
+          <button type="button" class="btn btn-sm" id="btnViewerPdf">Stock as PDF</button>
+          <button type="button" class="btn btn-sm" id="btnViewerCsv">CSV</button>
+          <button type="button" class="btn btn-sm" id="btnViewerClose">Close</button>
+        </span>
+      </h2>
+      <div class="segments" id="viewerParts">
+        <button type="button" data-part="stock">Stock</button>
+        <button type="button" data-part="bills">Bills</button>
+      </div>
+      <div id="viewerStockPart">
+        <div class="filter-bar viewer-filters">
+          <label class="field">Search<input type="search" id="viewerStockSearch" placeholder="Product, batch, company…"></label>
+          <label class="field">Stockist<select id="viewerStockist"></select></label>
+        </div>
+        <div id="viewerStock"></div>
+      </div>
+      <div id="viewerBillPart" hidden>
+        <div class="filter-bar viewer-filters">
+          <label class="field">Search<input type="search" id="viewerBillSearch" placeholder="Bill no. or party"></label>
+          <label class="field">Status
+            <select id="viewerBillStatus">
+              <option value="">All</option>
+              <option value="DUE">Money due</option>
+              <option value="PAID">Paid</option>
+              <option value="VOID">Void</option>
+            </select>
+          </label>
+        </div>
+        <div class="stats-row" id="viewerBillFigures"></div>
+        <div class="stack-list" id="viewerBills"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 class="card-title"><span>My Sharing</span><span class="badge" id="sharingState"></span></h2>
+      <div class="banner banner-info" id="sharingProblem" hidden></div>
+      <div id="sharingForm" hidden>
+        <p class="muted">Your workspace is private. If you share it, the people whose email addresses you enter can look at your stock, buying
+          rates, supplier bills and sales. They cannot change anything.</p>
+        <label class="check-line boxed"><input type="checkbox" id="sharingOn">These people may look at my workspace</label>
+        <div class="grid grid-2">
+          <label class="field">Name that they see<input id="sharingName" placeholder="Business name" maxlength="200"></label>
+          <label class="field">Email address<span class="inline-add"><input id="sharingEmail" type="email" placeholder="name@example.com" maxlength="200"><button type="button" class="btn btn-soft" id="btnSharingAdd">Add</button></span></label>
+        </div>
+        <div class="kv-list" id="sharingEmails"></div>
+        <div class="form-end"><button type="button" class="btn btn-primary" id="btnSharingSave">Save</button></div>
+      </div>
+    </div>
+  </main>
+
+  {{> parts/overlays.html}}
+</body>
+</html>

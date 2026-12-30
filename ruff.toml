@@ -1,0 +1,14 @@
+target-version = "py312"
+line-length = 140
+extend-exclude = ["temp_cache"]
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4", "PIE", "RET", "RUF"]
+ignore = ["E501", 
+    "RUF001", "RUF002", "RUF003", # typographic characters in texts are intended
+    "RET505",                     # "else" after "return" is fine where it shows two equal cases
+]
+
+[lint.per-file-ignores]
+"tests/**/conftest.py" = ["E402"]
+"tests/*" = ["B011", "RUF012"]

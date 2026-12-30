@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  {{> parts/head.html}}
+  <title>Privacy — Inventory Manager</title>
+</head>
+<body>
+  <main class="container text-page">
+    <h1>Privacy</h1>
+    <p>Inventory Manager is a stock and billing application for companies, stockists and parties.</p>
+    <h2>Where your data is</h2>
+    <p>Your stock, bills and photos are stored in your own Google Drive, in a folder that the app creates. The app asks for the
+      <code>drive.file</code> permission, which gives access only to files that the app itself has created, not to the rest of your Drive.
+      The server keeps temporary copies while it is working.</p>
+    <h2>Who can see it</h2>
+    <p>Only you. If you turn on sharing, the people whose email addresses you enter can look at your stock and bills until you turn it off or
+      remove them. For this purpose the app stores an encrypted key to your folder, which is deleted when you turn sharing off. No data is sold
+      or passed on for advertising.</p>
+    <h2>Reading bills with AI</h2>
+    <p>When you use <em>Extract</em>, the photos, PDFs and notes you chose are sent to the AI service that the app uses (Google Gemini, or
+      OpenAI where the operator has enabled it) to read the lines of the bill. They are not sent anywhere when you enter a bill by hand.</p>
+    <h2>Cookies</h2>
+    <p>One cookie keeps you signed in, a second one exists for a few minutes while you sign in. There are no tracking cookies. Forms that you
+      have not saved yet are kept in your browser until you close the tab or sign out.</p>
+    <h2>Ending it</h2>
+    <p>Remove the app's access in your Google account under <em>Security → Third-party access</em>, and delete its folder in your Drive.</p>
+    <p><a href="/">Back to the app</a></p>
+  </main>
+</body>
+</html>

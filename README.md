@@ -109,7 +109,11 @@ inventory-manager/
 # Copy env template and fill in your credentials
 Copy-Item .env.example .env
 
-# Launch FastAPI server via helper script
+# Create the virtual environment and install the packages (once)
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# Launch FastAPI server via helper script (restart it after changing code, templates or static files)
 .\run.bat
 ```
 
@@ -131,13 +135,29 @@ Open `http://127.0.0.1:8000` (separate read-only sharing page: `http://127.0.0.1
 | --- | --- | --- |
 | `GDRIVE_WEB_CLIENT_ID` | Yes | Google Web OAuth client ID |
 | `GOOGLE_WEB_CLIENT_SECRET` | Yes | Google Web OAuth client secret |
-| `SESSION_SECRET` | Yes | Random secret for signing HTTP-only session cookies |
+| `SESSION_SECRET` | Yes | Long random text that signs the session cookies: `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
 | `GEMINI_API_KEY` | Yes (for OCR) | Google AI Studio key for Gemini Vision extraction |
 | `GEMINI_MODELS` | Optional | Comma-separated fallback list (defaults to `gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-3.8-flash`) |
 | `ENABLE_OPENAI_FALLBACK` | Optional | Strictly `false` by default; capped at `OPENAI_LIFETIME_BUDGET_USD ≤ 0.90` |
 | `GDRIVE_REFRESH_TOKEN` | Optional | Master Drive token for persistent `/shared` registry |
 | `GDRIVE_ROOT_FOLDER_ID` | Optional | Root folder ID for the optional master registry |
 | `GDRIVE_ROOT_FOLDER_NAME` | Optional | Per-user Drive folder name (default: `inventory-manager`) |
+| `APP_TIMEZONE` | Optional | Decides which day it is on bills and for expiry (default: `Asia/Kolkata`) |
+| `MAX_UPLOAD_MB` | Optional | Largest upload (default: `25`, on Vercel `4.2`) |
+| `AI_REQUESTS_PER_MINUTE`, `AI_TIME_BUDGET_SEC` | Optional | Limits for reading bills with AI (defaults: `12`, `45`) |
+| `EVENT_RETENTION_HOURS`, `BACKUPS_TO_KEEP` | Optional | How long merged change files stay in Drive, and how many backups (defaults: `48`, `14`) |
+| `ALLOWED_HOSTS` | Optional | Extra host names, separated by commas, for running without Google sign-in |
+| `LOG_LEVEL` | Optional | Default: `INFO` |
+
+### Tests
+
+```powershell
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m pytest tests -n auto   # the browser tests use Edge or Chrome
+.venv\Scripts\ruff.exe check app tests scripts
+```
+
+The tests use a simulated Google Drive and AI service and block all outside connections.
 
 ---
 

@@ -114,35 +114,21 @@ def main() -> None:
     if not refresh_token:
         raise SystemExit("Did not receive refresh_token. Try revoking app access in your Google account and re-running.")
 
-    # Ensure root folder exists inside Drive (offer to trash & recreate if found)
+    # An existing folder is used as it is: it may hold live data.
     headers = {"Authorization": f"Bearer {access_token}"}
     escaped_name = folder_name.replace("\\", "\\\\").replace("'", "\\'")
     q = f"name = '{escaped_name}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
-    found = requests.get(DRIVE_FILES_URL, params={"q": q, "fields": "files(id,name)"}, headers=headers, timeout=20).json().get("files", [])
-    recreate = True
+    answer = requests.get(DRIVE_FILES_URL, params={"q": q, "fields": "files(id,name)"}, headers=headers, timeout=20)
+    answer.raise_for_status()
+    found = answer.json().get("files", [])
     if found:
-        ans = input(
-            f"\nFound {len(found)} existing folder(s) named '{folder_name}' in Drive.\n"
-            "Move old folder(s) to Drive Trash and create a fresh one? [y/N]: "
-        ).strip().lower()
-        if ans in ("y", "yes"):
-            for old in found:
-                tr = requests.patch(
-                    f"{DRIVE_FILES_URL}/{old['id']}",
-                    headers={**headers, "Content-Type": "application/json"},
-                    json={"trashed": True},
-                    timeout=20,
-                )
-                tr.raise_for_status()
-            print("Old folder(s) moved to Drive Trash.")
-        else:
-            folder_id = found[0]["id"]
-            recreate = False
-    if recreate:
+        folder_id = found[0]["id"]
+        print(f"\nUsing the existing folder '{folder_name}' in Drive.")
+    else:
         created = requests.post(
             DRIVE_FILES_URL,
             params={"fields": "id"},
-            headers={**headers, "Content-Type": "application/json"},
+            headers=headers,
             json={"name": folder_name, "mimeType": "application/vnd.google-apps.folder"},
             timeout=20,
         )

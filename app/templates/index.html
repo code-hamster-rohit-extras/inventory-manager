@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+  {{> parts/head.html}}
+  <title>Inventory Manager</title>
+  {{MODULES}}
+  <script type="module" src="{{ASSETS}}/js/main.js"></script>
+</head>
+<body>
+  {{> parts/icons.svg}}
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#i-box"></use></svg></div>
+        <div>
+          <h1>Inventory Manager</h1>
+          <small>Stock &amp; Billing</small>
+        </div>
+      </div>
+      <div class="header-right">
+        <button type="button" class="icon-btn" data-tab="analytics" title="Analytics" aria-label="Analytics"><svg class="icon" aria-hidden="true"><use href="#i-chart"></use></svg></button>
+        <button type="button" class="sync-pill" id="syncPill" title="Sync now">Connecting…</button>
+        <nav class="top-nav" aria-label="Main">
+          <button type="button" data-tab="intake"><svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg>Intake</button>
+          <button type="button" data-tab="stock"><svg class="icon" aria-hidden="true"><use href="#i-box"></use></svg>Stock</button>
+          <button type="button" data-tab="newbill"><svg class="icon" aria-hidden="true"><use href="#i-receipt"></use></svg>New Bill</button>
+          <button type="button" data-tab="register"><svg class="icon" aria-hidden="true"><use href="#i-list"></use></svg>Register</button>
+          <button type="button" data-tab="settings"><svg class="icon" aria-hidden="true"><use href="#i-gear"></use></svg>Settings</button>
+        </nav>
+      </div>
+    </div>
+  </header>
+
+  <div class="container" id="startProblem" hidden>
+    <div class="card empty-state">
+      <h4>The app could not be opened</h4>
+      <p id="startProblemText"></p>
+      <button type="button" class="btn btn-primary" id="btnStartAgain">Try again</button>
+    </div>
+  </div>
+
+  <main class="container" id="app" hidden>
+    <!-- Intake -->
+    <section id="tab-intake">
+      <div class="card card-accent" id="intakeCard">
+        <h2 class="card-title">
+          <span id="intakeTitle">Add Manually</span>
+          <span class="toolbar-group">
+            <span class="badge" id="intakeMode">Manual</span>
+            <button type="button" class="btn btn-sm" id="btnIntakeReset">Reset</button>
+          </span>
+        </h2>
+        <div id="intakeAlerts"></div>
+        <div id="intakeLayout">
+          <div id="intakePhotos" hidden></div>
+          <div>
+            <div class="grid grid-3">
+              <label class="field" id="intakeCompany">Company</label>
+              <label class="field" id="intakeStockist">Stockist *</label>
+              <label class="field">Bill no.<input id="intakeBillNo" placeholder="INV-123" maxlength="100"></label>
+              <label class="field">Date *<input id="intakeDate" type="date"></label>
+              <label class="field">Type
+                <select id="intakeType">
+                  <option value="printed_bill">Printed bill</option>
+                  <option value="challan">Challan</option>
+                  <option value="handwritten_slip">Handwritten slip</option>
+                  <option value="product_photo">Product pack</option>
+                  <option value="mixed">Mixed</option>
+                  <option value="manual">Manual</option>
+                </select>
+              </label>
+              <label class="field">Bill total (₹)<input id="intakeTotal" type="number" step="any" min="0" inputmode="decimal" placeholder="0.00"></label>
+              <label class="field span-full">Notes<input id="intakeNotes" placeholder="Optional" maxlength="4000"></label>
+            </div>
+            <div id="intakeExtra"></div>
+            <div class="toolbar">
+              <strong>Items</strong>
+              <button type="button" class="btn btn-sm btn-soft" id="btnIntakeAdd">+ Add item</button>
+            </div>
+            <div class="item-cards" id="intakeLines"></div>
+            <div class="form-end">
+              <span class="muted" id="intakeSum"></span>
+              <button type="button" class="btn btn-primary btn-lg" id="btnIntakeSave">Save stock</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <button type="button" class="btn btn-soft btn-lg btn-block" id="btnUploadToggle" aria-expanded="false" aria-controls="uploadZone">Upload bills, photos or PDF</button>
+        <div class="upload-zone" id="uploadZone" hidden>
+          <h3>Let AI read the bill</h3>
+          <p>Photos, PDFs, text files or a pasted message, also together. You check everything before it is saved.</p>
+          <div class="upload-actions">
+            <label class="btn btn-lg">Camera<input type="file" class="visually-hidden" id="uploadCamera" accept="image/*" capture="environment"></label>
+            <label class="btn btn-lg">Photos / PDF / Text<input type="file" class="visually-hidden" id="uploadGallery" accept="image/*,application/pdf,.pdf,.txt,.csv,.tsv,text/plain,text/csv" multiple></label>
+            <button type="button" class="btn btn-soft btn-lg" id="btnExtract">Extract</button>
+            <button type="button" class="btn btn-lg" id="btnUploadClear" hidden>Clear</button>
+          </div>
+          <div class="attachments centered" id="uploadFiles"></div>
+          <label class="field">Text of the bill<textarea id="uploadText" placeholder="Paste a WhatsApp message, a list, or notes on batch and expiry…"></textarea></label>
+        </div>
+      </div>
+
+      <div class="stats-row">
+        <button type="button" class="stat-card" data-tab="stock"><small>Products</small><strong id="kpiProducts">-</strong></button>
+        <button type="button" class="stat-card" data-tab="register" data-period="all"><small>Bills</small><strong id="kpiBills">-</strong></button>
+        <button type="button" class="stat-card" data-tab="register" data-period="all"><small>Billed</small><strong id="kpiBilled">-</strong></button>
+        <button type="button" class="stat-card" data-tab="register" data-period="all" data-status="DUE"><small>Due</small><strong class="tone-red" id="kpiDue">-</strong></button>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Recent Intake</h2>
+        <div class="stack-list" id="documentList"></div>
+      </div>
+    </section>
+
+    <!-- Stock -->
+    <section id="tab-stock" hidden>
+      <div class="section-intro">
+        <button type="button" class="btn btn-sm btn-soft" id="btnStockShare">Share</button>
+        <button type="button" class="btn btn-sm" id="btnStockPdf">PDF</button>
+        <button type="button" class="btn btn-sm" id="btnStockCsv">CSV</button>
+        <button type="button" class="btn btn-sm" id="btnStockHtml">HTML</button>
+      </div>
+      <div class="card">
+        <div class="filter-bar stock-filters">
+          <label class="field">Search
+            <span class="search-wrap"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><input type="search" id="stockSearch" placeholder="Product, batch, company…"></span>
+          </label>
+          <label class="field">Stockist<select id="stockStockist"></select></label>
+          <label class="check-line"><input type="checkbox" id="stockZero">Show empty batches</label>
+        </div>
+        <div class="stats-row" id="stockFigures"></div>
+        <div id="stockAlerts"></div>
+        <div id="stockList"></div>
+      </div>
+    </section>
+
+    <!-- New bill -->
+    <section id="tab-newbill" hidden>
+      <div class="card" id="billCard">
+        <h2 class="card-title">
+          <span>New Bill</span>
+          <button type="button" class="btn btn-sm" id="btnBillReset">Reset</button>
+        </h2>
+        <div class="grid grid-4">
+          <label class="field">Stockist *<select id="billStockist"></select></label>
+          <label class="field" id="billParty">Party *</label>
+          <label class="field">Clinic / firm / place<input id="billClinic" placeholder="Optional" maxlength="300"></label>
+          <label class="field">Party WhatsApp<input id="billPhone" type="tel" placeholder="Optional" maxlength="100"></label>
+          <label class="field">Date *<input id="billDate" type="date"></label>
+          <label class="field">Tax type
+            <select id="billTaxMode">
+              <option value="INTRA">CGST + SGST (same state)</option>
+              <option value="INTER">IGST (other state)</option>
+            </select>
+          </label>
+          <label class="field">Notes<input id="billNotes" placeholder="Optional" maxlength="4000"></label>
+        </div>
+
+        <div class="toolbar">
+          <strong>Items</strong>
+          <button type="button" class="btn btn-sm btn-soft" id="btnBillAdd" disabled>+ Add item</button>
+        </div>
+        <div class="banner banner-info" id="billEmpty" hidden>This stockist has nothing in stock that can be sold.</div>
+        <div class="item-cards" id="billLines"></div>
+        <div id="billTotals"></div>
+
+        <label class="check-line boxed"><input type="checkbox" id="billHasPaid">Party has paid</label>
+        <div class="grid grid-3" id="billPaidFields" hidden>
+          <label class="field">Paid (₹) *
+            <span class="inline-add"><input id="billPaid" type="number" step="any" min="0" inputmode="decimal" placeholder="0.00"><button type="button" class="btn btn-soft" id="btnBillFull">Full</button></span>
+          </label>
+          <label class="field">Method
+            <select id="billPayMethod">
+              <option>Cash</option>
+              <option>UPI</option>
+              <option>Bank/NEFT</option>
+              <option>Cheque</option>
+              <option>Card</option>
+              <option>Other</option>
+            </select>
+          </label>
+          <label class="field">Reference / UTR<input id="billPayReference" placeholder="Optional" maxlength="300"></label>
+        </div>
+        <div class="form-end"><button type="button" class="btn btn-primary btn-lg" id="btnBillCreate">Create bill</button></div>
+      </div>
+    </section>
+
+    <!-- Register -->
+    <section id="tab-register" hidden>
+      <div class="section-intro"><button type="button" class="btn btn-sm" id="btnRegisterCsv">CSV</button></div>
+      <div class="card">
+        <div class="filter-bar register-filters">
+          <label class="field">Period
+            <select id="registerPeriod">
+              <option value="this-month">This month</option>
+              <option value="last-month">Last month</option>
+              <option value="financial-year">This financial year</option>
+              <option value="all">All time</option>
+              <option value="custom">Choose days…</option>
+            </select>
+          </label>
+          <label class="field">Status
+            <select id="registerStatus">
+              <option value="">All</option>
+              <option value="DUE">Money due</option>
+              <option value="UNPAID">Unpaid</option>
+              <option value="PARTIAL">Part paid</option>
+              <option value="PAID">Paid</option>
+              <option value="REFUND_DUE">To refund</option>
+              <option value="VOID">Void</option>
+            </select>
+          </label>
+          <label class="field">Stockist<select id="registerStockist"></select></label>
+          <label class="field">Party<select id="registerParty"></select></label>
+          <div class="grid grid-2 span-full" id="registerCustom" hidden>
+            <label class="field">From<input type="date" id="registerFrom"></label>
+            <label class="field">To<input type="date" id="registerTo"></label>
+          </div>
+          <label class="field span-full">Search
+            <span class="search-wrap"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><input type="search" id="registerSearch" placeholder="Bill no., party, clinic or phone"></span>
+          </label>
+        </div>
+        <div class="stats-row" id="registerFigures"></div>
+        <div class="stack-list" id="registerList"></div>
+      </div>
+    </section>
+
+    <!-- Settings -->
+    <section id="tab-settings" hidden>
+      <div class="card">
+        <h2 class="card-title">
+          <span>Account</span>
+          <span class="toolbar-group">
+            <button type="button" class="btn btn-sm" id="btnInstall" hidden>Install app</button>
+            <a class="btn btn-sm btn-soft" href="/shared">Sharing →</a>
+            <button type="button" class="btn btn-sm btn-danger" id="btnSignOut" hidden>Sign out</button>
+          </span>
+        </h2>
+        <div id="accountBox"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Business Details</h2>
+        <div class="grid grid-2">
+          <label class="field">Name *<input id="businessName" maxlength="300"></label>
+          <label class="field">Phone<input id="businessPhone" type="tel" maxlength="300"></label>
+          <label class="field">Address<input id="businessAddress" maxlength="4000"></label>
+          <label class="field">GSTIN<input id="businessGstin" placeholder="27ABCDE1234F1Z5" maxlength="20" autocapitalize="characters"></label>
+          <label class="field">Drug licence no.<input id="businessLicence" placeholder="20B / 21B" maxlength="300"></label>
+          <label class="field">Text at the end of a bill<input id="businessFooter" maxlength="4000"></label>
+        </div>
+        <div class="form-end"><button type="button" class="btn btn-primary" id="btnBusinessSave">Save</button></div>
+      </div>
+
+      <div id="catalog">
+        <div class="card">
+          <h2 class="card-title">
+            <span>Companies &amp; Products</span>
+            <span class="toolbar-group">
+              <button type="button" class="btn btn-sm btn-soft" data-do="add" data-kind="companies">+ Company</button>
+              <button type="button" class="btn btn-sm btn-soft" data-do="add" data-kind="products">+ Product</button>
+            </span>
+          </h2>
+          <div class="search-wrap search-lists"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><input type="search" id="catalogSearch" placeholder="Find a company, product, stockist or party" aria-label="Find a company, product, stockist or party"></div>
+          <div id="companyList"></div>
+        </div>
+        <div class="card">
+          <h2 class="card-title"><span>Stockists</span><button type="button" class="btn btn-sm btn-soft" data-do="add" data-kind="stockists">+ Stockist</button></h2>
+          <div id="stockistList"></div>
+        </div>
+        <div class="card">
+          <h2 class="card-title"><span>Parties</span><button type="button" class="btn btn-sm btn-soft" data-do="add" data-kind="parties">+ Party</button></h2>
+          <div id="partyList"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">
+          <span>Data &amp; Backup</span>
+          <span class="toolbar-group">
+            <button type="button" class="btn btn-sm" id="btnBackup">Download backup</button>
+            <button type="button" class="btn btn-sm" id="btnRestore">Restore…</button>
+            <button type="button" class="btn btn-sm btn-primary" id="btnSync">Sync now</button>
+          </span>
+        </h2>
+        <div id="syncBox"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">AI</h2>
+        <div id="aiBox"></div>
+      </div>
+    </section>
+
+    <!-- Analytics -->
+    <section id="tab-analytics" hidden>
+      <div class="card">
+        <div class="filter-bar analytics-filters">
+          <label class="field">Stockist<select id="analyticsStockist"></select></label>
+          <label class="field">Months
+            <select id="analyticsMonths">
+              <option value="6">Last 6</option>
+              <option value="12" selected>Last 12</option>
+              <option value="24">Last 24</option>
+              <option value="0">All</option>
+            </select>
+          </label>
+          <label class="field">Low stock is up to<input id="analyticsLowStock" type="number" min="0" step="1" inputmode="numeric" value="10"></label>
+          <label class="field">Expiring within days<input id="analyticsExpiring" type="number" min="1" max="3650" step="1" inputmode="numeric" value="90"></label>
+        </div>
+        <div class="stats-row" id="analyticsFigures"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Monthly Sales</h2>
+        <div class="chart-legend"><span><i class="key-paid"></i>Paid</span><span><i class="key-due"></i>Due</span></div>
+        <div class="chart" id="monthChart"></div>
+        <details class="more">
+          <summary>Show as a table</summary>
+          <div id="monthTable"></div>
+        </details>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title"><span>Money Due</span><span class="badge badge-unpaid" id="dueCount"></span></h2>
+        <div id="dueList"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title"><span>Low &amp; Out of Stock</span><span class="badge badge-near_expiry" id="lowStockCount"></span></h2>
+        <div id="lowStockList"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title"><span>Expired &amp; Expiring</span><span class="badge badge-near_expiry" id="expiryCount"></span></h2>
+        <div class="stats-row" id="expiryFigures"></div>
+        <div id="expiryList"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title"><span>Written Off</span><span class="badge badge-void" id="writeOffCount"></span></h2>
+        <div class="stats-row three" id="writeOffFigures"></div>
+        <div id="writeOffList"></div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="bottom-nav" aria-label="Main">
+    <button type="button" data-tab="intake"><svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg>Intake</button>
+    <button type="button" data-tab="stock"><svg class="icon" aria-hidden="true"><use href="#i-box"></use></svg>Stock</button>
+    <button type="button" data-tab="newbill"><svg class="icon" aria-hidden="true"><use href="#i-receipt"></use></svg>Bill</button>
+    <button type="button" data-tab="register"><svg class="icon" aria-hidden="true"><use href="#i-list"></use></svg>Register</button>
+    <button type="button" data-tab="settings"><svg class="icon" aria-hidden="true"><use href="#i-gear"></use></svg>Settings</button>
+  </nav>
+
+  {{> parts/overlays.html}}
+</body>
+</html>

@@ -1,248 +1,214 @@
-"""Opt-in view-only workspace sharing registry (separate from main app UI).
+"""Who may look at whose workspace. Off for everybody until an owner turns it on.
 
-Default for every user: `visible = False` — their OAuth refresh token NEVER touches
-this registry. Only when a user explicitly opts in to be visible to authorized emails
-is their Fernet-encrypted refresh token stored here so viewers can read their Drive
-in strict view-only mode. Turning visibility OFF wipes the encrypted token immediately.
+While it is on, the owner's Google access is stored here, encrypted, so that viewers can be shown the
+owner's data. Turning it off deletes the stored access. The list lives in the operator's Drive, or on this
+computer when no such Drive is configured.
 """
 from __future__ import annotations
 
+import contextlib
+import copy
 import json
+import logging
 import re
 import threading
 import time
-from datetime import datetime, timezone
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
-from .config import APP_CACHE_DIR
-from .crypto import decrypt_secret, encrypt_secret
+from . import config
+from .clock import utc_now_iso
+from .domain.values import clean_name
+from .errors import AccessDenied, AppError, InvalidInput, SignInRequired, StoreUnavailable
 from .gdrive_client import GoogleDriveClient
+from .security import USER_DRIVE, User, decrypt, encrypt
+from .store.local import write_atomic
 
-SHARING_CACHE_FILE = APP_CACHE_DIR / "sharing_cache.json"
-DRIVE_SHARING_FOLDER = "_system"
-DRIVE_SHARING_NAME = "sharing.json"
-CACHE_TTL_SEC = 45.0
+log = logging.getLogger(__name__)
 
+FOLDER, FILE_NAME = "_system", "sharing.json"
+CACHE_SEC = 20  # how long a change may take to reach the other servers
+_EMAIL = re.compile(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+")
+_SETUP_NEEDED = (
+    "Sharing is not available, because the app's own Google Drive access has expired. "
+    "Whoever runs the app has to run scripts/setup_gdrive_oauth.py and update GDRIVE_REFRESH_TOKEN."
+)
 
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-
-
-def normalize_email(email: str | None) -> str:
-    return re.sub(r"\s+", "", (email or "").strip().lower())
-
-
-def is_valid_email(email: str) -> bool:
-    return bool(re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email))
+Owners = dict[str, dict[str, Any]]
 
 
-def _friendly_drive_error(exc: Exception) -> str:
-    msg = str(exc)
-    low = msg.lower()
-    if any(k in low for k in ("deleted_client", "invalid_client", "unauthorized_client", "invalid_grant")):
-        return (
-            "Sharing storage needs a fresh GDRIVE_REFRESH_TOKEN for the current Web OAuth client. "
-            "Run scripts/setup_gdrive_oauth.py once and update GDRIVE_REFRESH_TOKEN in Vercel / .env."
-        )
-    if "404" in low or "file not found" in low:
-        return (
-            "Sharing registry folder (GDRIVE_ROOT_FOLDER_ID) was not found in Google Drive. "
-            "Run scripts/setup_gdrive_oauth.py or clear GDRIVE_ROOT_FOLDER_ID and redeploy."
-        )
-    return f"Sharing registry storage error: {msg[:200]}"
+@dataclass(frozen=True)
+class Access:
+    owner_id: str
+    owner_email: str
+    display_name: str
+    business_name: str
+    drive_mode: str
+    root_folder_name: str
+    refresh_token: str
+
+
+def normalize_email(value: str) -> str:
+    return re.sub(r"\s+", "", value or "").lower()
+
+
+def _read_emails(values: list[str], owner_email: str) -> list[str]:
+    emails = []
+    for value in values:
+        email = normalize_email(value)
+        if not email:
+            continue
+        if not _EMAIL.fullmatch(email):
+            raise InvalidInput(f"'{value.strip()[:60]}' is not an email address.")
+        if email != owner_email and email not in emails:
+            emails.append(email)
+    return emails
+
+
+@contextlib.contextmanager
+def _operator_problems():
+    """The operator's Drive access has nothing to do with the user's own sign-in."""
+    try:
+        yield
+    except SignInRequired as exc:
+        raise StoreUnavailable(_SETUP_NEEDED, code="sharing_unavailable") from exc
 
 
 class SharingRegistry:
-    def __init__(self, master_drive: GoogleDriveClient | None = None) -> None:
+    def __init__(self, drive: GoogleDriveClient | None) -> None:
+        self._drive = drive
         self._lock = threading.RLock()
-        self._drive = master_drive
+        self._owners: Owners = {}
         self._file_id = ""
-        self._initialized = False
-        self._last_pull_ts = 0.0
-        self._last_error = ""
-        self._owners: dict[str, dict[str, Any]] = {}  # owner_id -> record
+        self._read_at = float("-inf")
 
-    def get_health(self) -> dict[str, Any]:
-        with self._lock:
-            if not self._last_error:
-                return {"registry_ok": True, "registry_error": ""}
-            return {"registry_ok": False, "registry_error": self._last_error}
+    @property
+    def _path(self):
+        return config.APP_CACHE_DIR / "sharing_cache.json"
 
-    def ensure_loaded(self, force_remote: bool = False) -> None:
-        with self._lock:
-            now = time.time()
-            if self._initialized and not force_remote and (now - self._last_pull_ts < CACHE_TTL_SEC):
-                return
-            loaded = False
-            if self._drive is not None:
-                try:
-                    meta = self._drive.find_file(DRIVE_SHARING_NAME, DRIVE_SHARING_FOLDER)
-                    if meta:
-                        self._file_id = meta["id"]
-                        raw = json.loads(self._drive.download_bytes(meta["id"]).decode("utf-8"))
-                        self._owners = raw.get("owners", {})
-                        self._save_local_cache()
-                        loaded = True
-                    self._last_error = ""
-                    self._last_pull_ts = now
-                except Exception as exc:
-                    self._last_error = _friendly_drive_error(exc)
-            if not loaded and not self._initialized and SHARING_CACHE_FILE.exists():
-                try:
-                    raw = json.loads(SHARING_CACHE_FILE.read_text(encoding="utf-8"))
-                    self._owners = raw.get("owners", {})
-                except Exception:
-                    self._owners = {}
-            self._initialized = True
+    # ---------- Storage ----------
 
-    def _save_local_cache(self) -> None:
-        SHARING_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = SHARING_CACHE_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"owners": self._owners}, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(SHARING_CACHE_FILE)
+    def _read(self, file_id: str = "") -> Owners:
+        """The current list. Raises StoreUnavailable instead of pretending that nothing is shared."""
+        try:
+            if self._drive is None:
+                raw = self._path.read_bytes() if self._path.exists() else b""
+            else:
+                self._file_id = file_id or (self._drive.find_file(FILE_NAME, FOLDER) or {}).get("id", "")
+                raw = self._drive.download_bytes(self._file_id) if self._file_id else b""
+            owners = json.loads(raw)["owners"] if raw else {}
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            log.exception("The list of shared workspaces cannot be read")
+            raise StoreUnavailable("The list of shared workspaces cannot be read.", code="sharing_unavailable") from exc
+        self._owners, self._read_at = owners, time.monotonic()
+        return owners
 
-    def _persist(self) -> None:
-        if self._drive is not None:
-            content = json.dumps({"owners": self._owners}, ensure_ascii=False).encode("utf-8")
-            try:
-                res = self._drive.upload_bytes(
-                    name=DRIVE_SHARING_NAME,
-                    folder_rel_path=DRIVE_SHARING_FOLDER,
-                    content=content,
-                    mime_type="application/json",
-                    overwrite=True,
-                    file_id=self._file_id,
-                )
-            except Exception as exc:
-                self._last_error = _friendly_drive_error(exc)
-                raise RuntimeError(self._last_error) from exc
-            if res.get("id"):
-                self._file_id = res["id"]
-            self._last_error = ""
-            self._last_pull_ts = time.time()
-        self._save_local_cache()
+    def _write(self, owners: Owners) -> str:
+        """Returns the id of the file, or "" when another server has just created the list as well."""
+        raw = json.dumps({"owners": owners}, ensure_ascii=False).encode()
+        if self._drive is None:
+            write_atomic(self._path, raw)
+            return ""
+        file = self._drive.upload_bytes(FILE_NAME, FOLDER, raw, "application/json", overwrite=True, file_id=self._file_id)
+        if not self._file_id:
+            oldest = self._drive.find_file(FILE_NAME, FOLDER)
+            if oldest and oldest["id"] != file["id"]:
+                self._drive.delete_file(file["id"])
+                return ""
+        return file["id"]
 
-    def get_my_settings(self, owner_id: str, owner_email: str, display_name: str = "") -> dict[str, Any]:
-        self.ensure_loaded()
-        with self._lock:
-            rec = self._owners.get(owner_id)
-            if not rec:
-                return {
-                    "owner_id": owner_id,
-                    "owner_email": normalize_email(owner_email),
-                    "display_name": display_name,
-                    "business_name": "",
-                    "visible": False,
-                    "allowed_emails": [],
-                    "updated_at": "",
-                }
-            return {
-                "owner_id": owner_id,
-                "owner_email": rec.get("owner_email", normalize_email(owner_email)),
-                "display_name": rec.get("display_name", display_name),
-                "business_name": rec.get("business_name", ""),
-                "visible": bool(rec.get("visible", False)),
-                "allowed_emails": list(rec.get("allowed_emails") or []),
-                "updated_at": rec.get("updated_at", ""),
-            }
+    def _current(self) -> Owners:
+        with self._lock, _operator_problems():
+            return self._owners if time.monotonic() - self._read_at < CACHE_SEC else self._read()
 
-    def update_my_settings(
-        self,
-        owner_id: str,
-        owner_email: str,
-        display_name: str,
-        business_name: str,
-        visible: bool,
-        allowed_emails: list[str],
-        refresh_token: str,
-        root_folder_name: str = "inventory-manager",
-        drive_mode: str = "user_drive",
-    ) -> dict[str, Any]:
-        clean_owner_email = normalize_email(owner_email)
-        clean_viewers: list[str] = []
-        for raw in allowed_emails or []:
-            em = normalize_email(raw)
-            if not em:
-                continue
-            if not is_valid_email(em):
-                raise ValueError(f"Invalid email address: {raw}")
-            if em != clean_owner_email and em not in clean_viewers:
-                clean_viewers.append(em)
+    def _change(self, owner_id: str, build: Callable[[dict[str, Any]], dict[str, Any] | None]) -> None:
+        """Replace one owner's entry, based on the latest list, and make sure that it stayed there.
 
-        if visible and drive_mode == "user_drive" and not refresh_token:
-            raise ValueError("Cannot enable visibility without a connected Google Drive session. Please sign in with Google again.")
+        Another server may write the same file at the same moment; whoever finds their entry missing
+        afterwards writes it again.
+        """
+        with self._lock, _operator_problems():
+            for _ in range(3):
+                owners = copy.deepcopy(self._read())
+                entry = build(owners.get(owner_id) or {})
+                if entry is None or owners.get(owner_id) == entry:
+                    return
+                file_id = self._write({**owners, owner_id: entry})
+                if self._read(file_id).get(owner_id) == entry:
+                    return
+        raise StoreUnavailable("Your choice could not be saved. Try again in a moment.")
 
-        self.ensure_loaded(force_remote=True)
-        with self._lock:
-            # Wipe encrypted refresh token immediately whenever owner turns visibility OFF!
-            had_prev = owner_id in self._owners
-            prev_rec = self._owners.get(owner_id)
-            enc_tok = encrypt_secret(refresh_token) if (visible and drive_mode == "user_drive") else ""
-            self._owners[owner_id] = {
-                "owner_id": owner_id,
-                "owner_email": clean_owner_email,
-                "display_name": (display_name or clean_owner_email).strip(),
-                "business_name": (business_name or display_name or clean_owner_email).strip(),
-                "visible": bool(visible),
-                "allowed_emails": clean_viewers,
-                "drive_mode": drive_mode,
-                "root_folder_name": root_folder_name,
-                "enc_refresh_token": enc_tok,
-                "updated_at": _utc_now(),
-            }
-            try:
-                self._persist()
-            except Exception:
-                if had_prev and prev_rec is not None:
-                    self._owners[owner_id] = prev_rec
-                else:
-                    self._owners.pop(owner_id, None)
-                raise
-            return self.get_my_settings(owner_id, clean_owner_email, display_name)
+    # ---------- For the owner ----------
 
-    def list_shared_with_me(self, viewer_email: str) -> list[dict[str, Any]]:
-        em = normalize_email(viewer_email)
-        if not em:
-            return []
-        self.ensure_loaded()
-        with self._lock:
-            out = []
-            for rec in self._owners.values():
-                if not rec.get("visible"):
-                    continue
-                allowed = [normalize_email(e) for e in (rec.get("allowed_emails") or [])]
-                if em in allowed:
-                    out.append(
-                        {
-                            "owner_id": rec["owner_id"],
-                            "owner_email": rec.get("owner_email", ""),
-                            "display_name": rec.get("display_name", ""),
-                            "business_name": rec.get("business_name", ""),
-                            "updated_at": rec.get("updated_at", ""),
-                        }
-                    )
-            out.sort(key=lambda x: (x["business_name"] or x["display_name"]).lower())
-            return out
+    def settings_of(self, user: User) -> dict[str, Any]:
+        entry, problem = {}, ""
+        try:
+            entry = self._current().get(user.owner_id) or {}
+        except AppError as exc:
+            problem = str(exc)
+        return {
+            "business_name": entry.get("business_name") or "",
+            "visible": bool(entry.get("visible")),
+            "allowed_emails": list(entry.get("allowed_emails") or []),
+            "updated_at": entry.get("updated_at") or "",
+            "registry_ok": not problem,
+            "registry_error": problem,
+        }
 
-    def authorize_and_get_owner_access(self, owner_id: str, viewer_email: str) -> dict[str, Any] | None:
-        """Strictly verify owner opted in (`visible=True`) AND explicitly listed viewer_email."""
-        em = normalize_email(viewer_email)
-        if not em:
-            return None
-        self.ensure_loaded()
-        with self._lock:
-            rec = self._owners.get(owner_id)
-            if not rec or not rec.get("visible"):
+    def update(self, user: User, business_name: str, visible: bool, allowed_emails: list[str]) -> dict[str, Any]:
+        emails = _read_emails(allowed_emails, user.email)
+        if visible and user.drive_mode == USER_DRIVE and not user.refresh_token:
+            raise SignInRequired("Your Google sign-in has expired. Please sign in again.")
+        entry = {
+            "owner_id": user.owner_id,
+            "owner_email": user.email,
+            "display_name": user.name,
+            "business_name": clean_name(business_name) or user.name,
+            "visible": visible,
+            "allowed_emails": emails,
+            "drive_mode": user.drive_mode,
+            "root_folder_name": config.GDRIVE_ROOT_FOLDER_NAME,
+            "enc_refresh_token": encrypt(user.refresh_token) if visible and user.drive_mode == USER_DRIVE else "",
+            "updated_at": utc_now_iso(),
+        }
+        self._change(user.owner_id, lambda _old: entry)
+        return self.settings_of(user)
+
+    def refresh_token_of(self, user: User) -> None:
+        """Keep the access that viewers use valid when the owner signs in again."""
+        def build(old: dict[str, Any]) -> dict[str, Any] | None:
+            if not old.get("visible") or old.get("drive_mode") != USER_DRIVE:
                 return None
-            allowed = [normalize_email(e) for e in (rec.get("allowed_emails") or [])]
-            if em not in allowed:
-                return None
-            return {
-                "owner_id": rec["owner_id"],
-                "owner_email": rec.get("owner_email", ""),
-                "display_name": rec.get("display_name", ""),
-                "business_name": rec.get("business_name", ""),
-                "drive_mode": rec.get("drive_mode", "user_drive"),
-                "root_folder_name": rec.get("root_folder_name", "inventory-manager"),
-                "refresh_token": decrypt_secret(rec.get("enc_refresh_token", "")),
-            }
+            return {**old, "enc_refresh_token": encrypt(user.refresh_token), "updated_at": utc_now_iso()}
+
+        if (self._current().get(user.owner_id) or {}).get("visible"):
+            self._change(user.owner_id, build)
+
+    # ---------- For viewers ----------
+
+    @staticmethod
+    def _may_view(entry: dict[str, Any], email: str) -> bool:
+        return bool(email and entry.get("visible") and email in map(normalize_email, entry.get("allowed_emails") or []))
+
+    def shared_with(self, email: str) -> list[dict[str, Any]]:
+        entries = [entry for entry in self._current().values() if self._may_view(entry, normalize_email(email))]
+        return sorted(
+            ({key: entry.get(key) or "" for key in ("owner_id", "owner_email", "display_name", "business_name", "updated_at")} for entry in entries),
+            key=lambda entry: (entry["business_name"] or entry["display_name"]).lower(),
+        )
+
+    def access(self, owner_id: str, email: str) -> Access:
+        """What is needed to open the owner's workspace, if the owner allows this viewer to see it."""
+        entry = self._current().get(owner_id) or {}
+        if not self._may_view(entry, normalize_email(email)):
+            raise AccessDenied("This workspace is not shared with you.")
+        return Access(
+            owner_id=owner_id,
+            owner_email=entry.get("owner_email") or "",
+            display_name=entry.get("display_name") or "",
+            business_name=entry.get("business_name") or "",
+            drive_mode=entry.get("drive_mode") or USER_DRIVE,
+            root_folder_name=entry.get("root_folder_name") or config.GDRIVE_ROOT_FOLDER_NAME,
+            refresh_token=decrypt(entry.get("enc_refresh_token") or ""),
+        )

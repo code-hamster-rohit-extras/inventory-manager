@@ -1,0 +1,857 @@
+{
+ "files": {
+  "_system/state.json": {
+   "schema_version": 1,
+   "last_event_seq": 7,
+   "snapshot_event_seq": 7,
+   "counters": {
+    "company_id": 1,
+    "party_id": 1,
+    "doctor_id": 2,
+    "product_id": 2,
+    "doc_id": 1,
+    "image_id": 0,
+    "line_id": 2,
+    "lot_id": 2,
+    "bill_id": 3,
+    "bill_number": 3,
+    "sale_item_id": 4,
+    "movement_id": 8,
+    "usage_id": 0
+   },
+   "settings": {
+    "business_name": "Medical Stock & Supply",
+    "business_address": "",
+    "business_phone": "",
+    "payment_footer": "This is an Estimated Bill issued for payment settlement."
+   },
+   "companies": {
+    "1": {
+     "company_id": 1,
+     "name": "Cipla",
+     "normalized_name": "cipla",
+     "phone": "",
+     "gstin": "",
+     "address": "",
+     "notes": "",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    }
+   },
+   "parties": {
+    "1": {
+     "party_id": 1,
+     "name": "Raj Medical",
+     "normalized_name": "raj medical",
+     "phone": "",
+     "gstin": "",
+     "address": "",
+     "notes": "",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    }
+   },
+   "doctors": {
+    "1": {
+     "doctor_id": 1,
+     "name": "Dr Rao",
+     "normalized_name": "dr rao",
+     "phone": "9876500002",
+     "gstin": "",
+     "address": "",
+     "notes": "",
+     "created_at": "2026-12-30T20:44:34+00:00",
+     "clinic_name": "City Clinic"
+    },
+    "2": {
+     "doctor_id": 2,
+     "name": "Dr Sen",
+     "normalized_name": "dr sen",
+     "phone": "",
+     "gstin": "",
+     "address": "",
+     "notes": "",
+     "created_at": "2026-12-30T20:44:34+00:00",
+     "clinic_name": ""
+    }
+   },
+   "products": {
+    "1": {
+     "product_id": 1,
+     "canonical_name": "Dolo 650",
+     "normalized_name": "dolo 650",
+     "manufacturer": "Cipla",
+     "hsn_code": "3004",
+     "pack_size": "10x10",
+     "category": "",
+     "aliases": [],
+     "created_at": "2026-12-30T20:44:34+00:00",
+     "updated_at": "2026-12-30T20:44:34+00:00"
+    },
+    "2": {
+     "product_id": 2,
+     "canonical_name": "Azithral 500",
+     "normalized_name": "azithral 500",
+     "manufacturer": "Cipla",
+     "hsn_code": "3004",
+     "pack_size": "10x10",
+     "category": "",
+     "aliases": [],
+     "created_at": "2026-12-30T20:44:34+00:00",
+     "updated_at": "2026-12-30T20:44:34+00:00"
+    }
+   },
+   "source_documents": {
+    "1": {
+     "doc_id": 1,
+     "company_id": 1,
+     "party_id": 1,
+     "company_name_raw": "Cipla",
+     "party_name_raw": "Raj Medical",
+     "bill_no": "C-100",
+     "bill_date": "2026-05-02",
+     "document_type": "mixed",
+     "entry_mode": "MANUAL",
+     "ai_provider": "",
+     "ai_model": "",
+     "subtotal": 3382.4,
+     "discount_total": 0.0,
+     "tax_total": 0.0,
+     "grand_total": 3382.4,
+     "notes": "",
+     "raw_ai_json": "",
+     "extra_fields": {},
+     "created_at": "2026-12-30T20:44:34+00:00"
+    }
+   },
+   "source_document_images": {},
+   "source_document_items": {
+    "1": {
+     "line_id": 1,
+     "doc_id": 1,
+     "product_id": 1,
+     "product_name_raw": "Dolo 650",
+     "manufacturer_raw": "Cipla",
+     "hsn_code": "3004",
+     "pack_size": "10x10",
+     "batch_no": "D1",
+     "expiry_raw": "05/2030",
+     "expiry_norm": "2030-05",
+     "qty": 100.0,
+     "free_qty": 10.0,
+     "mrp": 21.5,
+     "purchase_rate": 10.0,
+     "sale_rate": 15.15,
+     "discount_pct": 0.0,
+     "gst_pct": 12.0,
+     "line_total": 1120.0,
+     "extra_fields": {},
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    "2": {
+     "line_id": 2,
+     "doc_id": 1,
+     "product_id": 2,
+     "product_name_raw": "Azithral 500",
+     "manufacturer_raw": "Cipla",
+     "hsn_code": "3004",
+     "pack_size": "10x10",
+     "batch_no": "A1",
+     "expiry_raw": "31/05/2027",
+     "expiry_norm": "31/05/2027",
+     "qty": 40.0,
+     "free_qty": 0.0,
+     "mrp": 99.99,
+     "purchase_rate": 50.5,
+     "sale_rate": 71.43,
+     "discount_pct": 0.0,
+     "gst_pct": 12.0,
+     "line_total": 2262.4,
+     "extra_fields": {},
+     "created_at": "2026-12-30T20:44:34+00:00"
+    }
+   },
+   "stock_lots": {
+    "1": {
+     "lot_id": 1,
+     "product_id": 1,
+     "party_id": 1,
+     "company_id": 1,
+     "source_doc_id": 1,
+     "source_line_id": 1,
+     "batch_no": "D1",
+     "expiry_raw": "05/2030",
+     "expiry_norm": "2030-05",
+     "purchase_rate": 10.0,
+     "mrp": 21.5,
+     "sale_rate": 15.15,
+     "discount_pct": 0.0,
+     "gst_pct": 12.0,
+     "pack_size": "10x10",
+     "hsn_code": "3004",
+     "initial_qty": 100.0,
+     "free_qty": 10.0,
+     "extra_fields": {},
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    "2": {
+     "lot_id": 2,
+     "product_id": 2,
+     "party_id": 1,
+     "company_id": 1,
+     "source_doc_id": 1,
+     "source_line_id": 2,
+     "batch_no": "A1",
+     "expiry_raw": "31/05/2027",
+     "expiry_norm": "31/05/2027",
+     "purchase_rate": 50.5,
+     "mrp": 99.99,
+     "sale_rate": 71.43,
+     "discount_pct": 0.0,
+     "gst_pct": 12.0,
+     "pack_size": "10x10",
+     "hsn_code": "3004",
+     "initial_qty": 40.0,
+     "free_qty": 0.0,
+     "extra_fields": {},
+     "created_at": "2026-12-30T20:44:34+00:00"
+    }
+   },
+   "sale_bills": {
+    "1": {
+     "bill_id": 1,
+     "bill_number": "EB-2026-0001",
+     "bill_title": "ESTIMATED BILL",
+     "party_id": 1,
+     "doctor_id": 1,
+     "bill_date": "2026-05-03",
+     "subtotal": 320.34,
+     "discount_total": 2.65,
+     "tax_total": 38.12,
+     "net_total": 355.81,
+     "amount_paid": 100.0,
+     "payment_status": "PARTIAL",
+     "payment_notes": "",
+     "notes": "",
+     "is_void": 0,
+     "void_reason": "",
+     "pdf_rel_path": "2026-05/EB-2026-0001_Dr-Rao.pdf",
+     "created_at": "2026-12-30T20:44:34+00:00",
+     "updated_at": "2026-12-30T20:44:34+00:00"
+    },
+    "2": {
+     "bill_id": 2,
+     "bill_number": "EB-2026-0002",
+     "bill_title": "ESTIMATED BILL",
+     "party_id": 1,
+     "doctor_id": 2,
+     "bill_date": "2026-05-04",
+     "subtotal": 151.5,
+     "discount_total": 0.0,
+     "tax_total": 18.18,
+     "net_total": 169.68,
+     "amount_paid": 60.0,
+     "payment_status": "PARTIAL",
+     "payment_notes": "cash in hand",
+     "notes": "",
+     "is_void": 0,
+     "void_reason": "",
+     "pdf_rel_path": "2026-05/EB-2026-0002_Dr-Sen.pdf",
+     "created_at": "2026-12-30T20:44:34+00:00",
+     "updated_at": "2026-12-30T20:44:34+00:00"
+    },
+    "3": {
+     "bill_id": 3,
+     "bill_number": "EB-2026-0003",
+     "bill_title": "ESTIMATED BILL",
+     "party_id": 1,
+     "doctor_id": 2,
+     "bill_date": "2026-05-05",
+     "subtotal": 71.43,
+     "discount_total": 0.0,
+     "tax_total": 8.57,
+     "net_total": 80.0,
+     "amount_paid": 0.0,
+     "payment_status": "VOID",
+     "payment_notes": "",
+     "notes": "",
+     "is_void": 1,
+     "void_reason": "mistake",
+     "pdf_rel_path": "2026-05/EB-2026-0003_Dr-Sen.pdf",
+     "created_at": "2026-12-30T20:44:34+00:00",
+     "updated_at": "2026-12-30T20:44:34+00:00"
+    }
+   },
+   "sale_bill_items": {
+    "1": {
+     "sale_item_id": 1,
+     "lot_id": 1,
+     "product_id": 1,
+     "product_name_snapshot": "Dolo 650",
+     "batch_no_snapshot": "D1",
+     "expiry_snapshot": "2030-05",
+     "mrp_snapshot": 21.5,
+     "qty": 7.0,
+     "rate": 15.15,
+     "discount_pct": 2.5,
+     "gst_pct": 12.0,
+     "line_total": 115.81,
+     "bill_id": 1
+    },
+    "2": {
+     "sale_item_id": 2,
+     "lot_id": 2,
+     "product_id": 2,
+     "product_name_snapshot": "Azithral 500",
+     "batch_no_snapshot": "A1",
+     "expiry_snapshot": "31/05/2027",
+     "mrp_snapshot": 99.99,
+     "qty": 3.0,
+     "rate": 71.43,
+     "discount_pct": 0.0,
+     "gst_pct": 12.0,
+     "line_total": 240.0,
+     "bill_id": 1
+    },
+    "3": {
+     "sale_item_id": 3,
+     "lot_id": 1,
+     "product_id": 1,
+     "product_name_snapshot": "Dolo 650",
+     "batch_no_snapshot": "D1",
+     "expiry_snapshot": "2030-05",
+     "mrp_snapshot": 21.5,
+     "qty": 10.0,
+     "rate": 15.15,
+     "discount_pct": 0.0,
+     "gst_pct": 12.0,
+     "line_total": 169.68,
+     "bill_id": 2
+    },
+    "4": {
+     "sale_item_id": 4,
+     "lot_id": 2,
+     "product_id": 2,
+     "product_name_snapshot": "Azithral 500",
+     "batch_no_snapshot": "A1",
+     "expiry_snapshot": "31/05/2027",
+     "mrp_snapshot": 99.99,
+     "qty": 1.0,
+     "rate": 71.43,
+     "discount_pct": 0.0,
+     "gst_pct": 12.0,
+     "line_total": 80.0,
+     "bill_id": 3
+    }
+   },
+   "stock_movements": [
+    {
+     "movement_id": 1,
+     "lot_id": 1,
+     "movement_type": "IN",
+     "qty_delta": 110.0,
+     "source_doc_id": 1,
+     "sale_bill_id": null,
+     "reason": "Intake #1 (MANUAL)",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 2,
+     "lot_id": 2,
+     "movement_type": "IN",
+     "qty_delta": 40.0,
+     "source_doc_id": 1,
+     "sale_bill_id": null,
+     "reason": "Intake #1 (MANUAL)",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 3,
+     "lot_id": 1,
+     "movement_type": "OUT",
+     "qty_delta": -7.0,
+     "source_doc_id": null,
+     "sale_bill_id": 1,
+     "reason": "Sold on EB-2026-0001",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 4,
+     "lot_id": 2,
+     "movement_type": "OUT",
+     "qty_delta": -3.0,
+     "source_doc_id": null,
+     "sale_bill_id": 1,
+     "reason": "Sold on EB-2026-0001",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 5,
+     "lot_id": 1,
+     "movement_type": "OUT",
+     "qty_delta": -10.0,
+     "source_doc_id": null,
+     "sale_bill_id": 2,
+     "reason": "Sold on EB-2026-0002",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 6,
+     "lot_id": 2,
+     "movement_type": "OUT",
+     "qty_delta": -1.0,
+     "source_doc_id": null,
+     "sale_bill_id": 3,
+     "reason": "Sold on EB-2026-0003",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 7,
+     "lot_id": 2,
+     "movement_type": "VOID_RETURN",
+     "qty_delta": 1.0,
+     "source_doc_id": null,
+     "sale_bill_id": 3,
+     "reason": "Voided EB-2026-0003: mistake",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    {
+     "movement_id": 8,
+     "lot_id": 1,
+     "movement_type": "ADJUST",
+     "qty_delta": -2.0,
+     "source_doc_id": null,
+     "sale_bill_id": null,
+     "reason": "count",
+     "created_at": "2026-12-30T20:44:34+00:00"
+    }
+   ],
+   "ai_usage_log": [],
+   "updated_at": "2026-12-30T20:44:34+00:00"
+  },
+  "_system/events/00000008_6defc9077a42.json": {
+   "seq": 8,
+   "event_id": "6defc9077a42",
+   "type": "sale_created",
+   "timestamp": "2026-12-30T20:44:34+00:00",
+   "payload": {
+    "new_entities": [
+     [
+      "doctors",
+      "doctor_id",
+      {
+       "doctor_id": 3,
+       "name": "Dr New",
+       "normalized_name": "dr new",
+       "phone": "",
+       "gstin": "",
+       "address": "",
+       "notes": "",
+       "created_at": "2026-12-30T20:44:34+00:00",
+       "clinic_name": ""
+      }
+     ]
+    ],
+    "bill": {
+     "bill_id": 4,
+     "bill_number": "EB-2026-0004",
+     "bill_title": "ESTIMATED BILL",
+     "party_id": 1,
+     "doctor_id": 3,
+     "bill_date": "2026-06-01",
+     "subtotal": 30.3,
+     "discount_total": 0.0,
+     "tax_total": 3.64,
+     "net_total": 33.94,
+     "amount_paid": 0.0,
+     "payment_status": "UNPAID",
+     "payment_notes": "",
+     "notes": "",
+     "is_void": 0,
+     "void_reason": "",
+     "pdf_rel_path": "2026-06/EB-2026-0004_Dr-New.pdf",
+     "created_at": "2026-12-30T20:44:34+00:00",
+     "updated_at": "2026-12-30T20:44:34+00:00"
+    },
+    "items": [
+     {
+      "sale_item_id": 5,
+      "lot_id": 1,
+      "product_id": 1,
+      "product_name_snapshot": "Dolo 650",
+      "batch_no_snapshot": "D1",
+      "expiry_snapshot": "2030-05",
+      "mrp_snapshot": 21.5,
+      "qty": 2.0,
+      "rate": 15.15,
+      "discount_pct": 0.0,
+      "gst_pct": 12.0,
+      "line_total": 33.94,
+      "bill_id": 4
+     }
+    ],
+    "movements": [
+     {
+      "movement_id": 9,
+      "lot_id": 1,
+      "movement_type": "OUT",
+      "qty_delta": -2.0,
+      "source_doc_id": null,
+      "sale_bill_id": 4,
+      "reason": "Sold on EB-2026-0004",
+      "created_at": "2026-12-30T20:44:34+00:00"
+     }
+    ],
+    "counters": {
+     "company_id": 1,
+     "party_id": 1,
+     "doctor_id": 3,
+     "product_id": 2,
+     "doc_id": 1,
+     "image_id": 0,
+     "line_id": 2,
+     "lot_id": 2,
+     "bill_id": 4,
+     "bill_number": 4,
+     "sale_item_id": 5,
+     "movement_id": 9,
+     "usage_id": 0
+    }
+   }
+  },
+  "_system/events/00000009_62684c33db79.json": {
+   "seq": 9,
+   "event_id": "62684c33db79",
+   "type": "payment_updated",
+   "timestamp": "2026-12-30T20:44:34+00:00",
+   "payload": {
+    "bill_id": 4,
+    "amount_paid": 10.0,
+    "payment_status": "PARTIAL",
+    "payment_notes": "first",
+    "updated_at": "2026-12-30T20:44:34+00:00"
+   }
+  },
+  "_system/events/00000010_8596496448d0.json": {
+   "seq": 10,
+   "event_id": "8596496448d0",
+   "type": "payment_updated",
+   "timestamp": "2026-12-30T20:44:34+00:00",
+   "payload": {
+    "bill_id": 4,
+    "amount_paid": 25.0,
+    "payment_status": "PARTIAL",
+    "payment_notes": "second",
+    "updated_at": "2026-12-30T20:44:34+00:00"
+   }
+  },
+  "_system/events/00000011_f46efc30ba5d.json": {
+   "seq": 11,
+   "event_id": "f46efc30ba5d",
+   "type": "intake_committed",
+   "timestamp": "2026-12-30T20:44:34+00:00",
+   "payload": {
+    "new_entities": [
+     [
+      "parties",
+      "party_id",
+      {
+       "party_id": 2,
+       "name": "New Stockist",
+       "normalized_name": "new stockist",
+       "phone": "",
+       "gstin": "",
+       "address": "",
+       "notes": "",
+       "created_at": "2026-12-30T20:44:34+00:00"
+      }
+     ],
+     [
+      "companies",
+      "company_id",
+      {
+       "company_id": 2,
+       "name": "Micro",
+       "normalized_name": "micro",
+       "phone": "",
+       "gstin": "",
+       "address": "",
+       "notes": "",
+       "created_at": "2026-12-30T20:44:34+00:00"
+      }
+     ]
+    ],
+    "new_or_updated_products": [],
+    "doc": {
+     "doc_id": 2,
+     "company_id": 2,
+     "party_id": 2,
+     "company_name_raw": "Micro",
+     "party_name_raw": "New Stockist",
+     "bill_no": "M-7",
+     "bill_date": "2026-06-03",
+     "document_type": "mixed",
+     "entry_mode": "MANUAL",
+     "ai_provider": "",
+     "ai_model": "",
+     "subtotal": 224.0,
+     "discount_total": 0.0,
+     "tax_total": 0.0,
+     "grand_total": 224.0,
+     "notes": "",
+     "raw_ai_json": "",
+     "extra_fields": {},
+     "created_at": "2026-12-30T20:44:34+00:00"
+    },
+    "images": [],
+    "lines": [
+     {
+      "line_id": 3,
+      "doc_id": 2,
+      "product_id": 1,
+      "product_name_raw": "Dolo 650",
+      "manufacturer_raw": "Micro",
+      "hsn_code": "3004",
+      "pack_size": "10x10",
+      "batch_no": "D2",
+      "expiry_raw": "2031-01",
+      "expiry_norm": "2031-01",
+      "qty": 20.0,
+      "free_qty": 0.0,
+      "mrp": 21.5,
+      "purchase_rate": 10.0,
+      "sale_rate": 15.15,
+      "discount_pct": 0.0,
+      "gst_pct": 12.0,
+      "line_total": 224.0,
+      "extra_fields": {},
+      "created_at": "2026-12-30T20:44:34+00:00"
+     }
+    ],
+    "lots": [
+     {
+      "lot_id": 3,
+      "product_id": 1,
+      "party_id": 2,
+      "company_id": 2,
+      "source_doc_id": 2,
+      "source_line_id": 3,
+      "batch_no": "D2",
+      "expiry_raw": "2031-01",
+      "expiry_norm": "2031-01",
+      "purchase_rate": 10.0,
+      "mrp": 21.5,
+      "sale_rate": 15.15,
+      "discount_pct": 0.0,
+      "gst_pct": 12.0,
+      "pack_size": "10x10",
+      "hsn_code": "3004",
+      "initial_qty": 20.0,
+      "free_qty": 0.0,
+      "extra_fields": {},
+      "created_at": "2026-12-30T20:44:34+00:00"
+     }
+    ],
+    "movements": [
+     {
+      "movement_id": 10,
+      "lot_id": 3,
+      "movement_type": "IN",
+      "qty_delta": 20.0,
+      "source_doc_id": 2,
+      "sale_bill_id": null,
+      "reason": "Intake #2 (MANUAL)",
+      "created_at": "2026-12-30T20:44:34+00:00"
+     }
+    ],
+    "counters": {
+     "company_id": 2,
+     "party_id": 2,
+     "doctor_id": 3,
+     "product_id": 2,
+     "doc_id": 2,
+     "image_id": 0,
+     "line_id": 3,
+     "lot_id": 3,
+     "bill_id": 4,
+     "bill_number": 4,
+     "sale_item_id": 5,
+     "movement_id": 10,
+     "usage_id": 0
+    }
+   }
+  },
+  "_system/events/00000013_0f95d6bd7f26.json": {
+   "seq": 13,
+   "event_id": "0f95d6bd7f26",
+   "type": "sale_voided",
+   "timestamp": "2026-12-30T20:44:35+00:00",
+   "payload": {
+    "bill_id": 5,
+    "void_reason": "wrong",
+    "updated_at": "2026-12-30T20:44:35+00:00",
+    "movements": [
+     {
+      "movement_id": 12,
+      "lot_id": 2,
+      "movement_type": "VOID_RETURN",
+      "qty_delta": 2.0,
+      "source_doc_id": null,
+      "sale_bill_id": 5,
+      "reason": "Voided EB-2026-0005: wrong",
+      "created_at": "2026-12-30T20:44:35+00:00"
+     }
+    ],
+    "max_movement_id": 12
+   }
+  },
+  "_system/events/00000012_29359d6e4ca9.json": {
+   "seq": 12,
+   "event_id": "29359d6e4ca9",
+   "type": "sale_created",
+   "timestamp": "2026-12-30T20:44:35+00:00",
+   "payload": {
+    "new_entities": [],
+    "bill": {
+     "bill_id": 5,
+     "bill_number": "EB-2026-0005",
+     "bill_title": "ESTIMATED BILL",
+     "party_id": 1,
+     "doctor_id": 1,
+     "bill_date": "2026-06-02",
+     "subtotal": 142.86,
+     "discount_total": 0.0,
+     "tax_total": 17.14,
+     "net_total": 160.0,
+     "amount_paid": 0.0,
+     "payment_status": "UNPAID",
+     "payment_notes": "",
+     "notes": "",
+     "is_void": 0,
+     "void_reason": "",
+     "pdf_rel_path": "2026-06/EB-2026-0005_Dr-Rao.pdf",
+     "created_at": "2026-12-30T20:44:35+00:00",
+     "updated_at": "2026-12-30T20:44:35+00:00"
+    },
+    "items": [
+     {
+      "sale_item_id": 6,
+      "lot_id": 2,
+      "product_id": 2,
+      "product_name_snapshot": "Azithral 500",
+      "batch_no_snapshot": "A1",
+      "expiry_snapshot": "31/05/2027",
+      "mrp_snapshot": 99.99,
+      "qty": 2.0,
+      "rate": 71.43,
+      "discount_pct": 0.0,
+      "gst_pct": 12.0,
+      "line_total": 160.0,
+      "bill_id": 5
+     }
+    ],
+    "movements": [
+     {
+      "movement_id": 11,
+      "lot_id": 2,
+      "movement_type": "OUT",
+      "qty_delta": -2.0,
+      "source_doc_id": null,
+      "sale_bill_id": 5,
+      "reason": "Sold on EB-2026-0005",
+      "created_at": "2026-12-30T20:44:35+00:00"
+     }
+    ],
+    "counters": {
+     "company_id": 2,
+     "party_id": 2,
+     "doctor_id": 3,
+     "product_id": 2,
+     "doc_id": 2,
+     "image_id": 0,
+     "line_id": 3,
+     "lot_id": 3,
+     "bill_id": 5,
+     "bill_number": 5,
+     "sale_item_id": 6,
+     "movement_id": 11,
+     "usage_id": 0
+    }
+   }
+  }
+ },
+ "expected": {
+  "stock": {
+   "1": 89.0,
+   "2": 37.0,
+   "3": 20.0
+  },
+  "bills": {
+   "5": {
+    "bill_id": 5,
+    "bill_number": "EB-2026-0005",
+    "net_total": 160.0,
+    "amount_paid": 0.0,
+    "balance_due": 0.0,
+    "payment_status": "VOID",
+    "is_void": 1,
+    "party": "Dr Rao",
+    "lines": [
+     160.0
+    ]
+   },
+   "4": {
+    "bill_id": 4,
+    "bill_number": "EB-2026-0004",
+    "net_total": 33.94,
+    "amount_paid": 25.0,
+    "balance_due": 8.94,
+    "payment_status": "PARTIAL",
+    "is_void": 0,
+    "party": "Dr New",
+    "lines": [
+     33.94
+    ]
+   },
+   "3": {
+    "bill_id": 3,
+    "bill_number": "EB-2026-0003",
+    "net_total": 80.0,
+    "amount_paid": 0.0,
+    "balance_due": 0.0,
+    "payment_status": "VOID",
+    "is_void": 1,
+    "party": "Dr Sen",
+    "lines": [
+     80.0
+    ]
+   },
+   "2": {
+    "bill_id": 2,
+    "bill_number": "EB-2026-0002",
+    "net_total": 169.68,
+    "amount_paid": 60.0,
+    "balance_due": 109.68,
+    "payment_status": "PARTIAL",
+    "is_void": 0,
+    "party": "Dr Sen",
+    "lines": [
+     169.68
+    ]
+   },
+   "1": {
+    "bill_id": 1,
+    "bill_number": "EB-2026-0001",
+    "net_total": 355.81,
+    "amount_paid": 100.0,
+    "balance_due": 255.81,
+    "payment_status": "PARTIAL",
+    "is_void": 0,
+    "party": "Dr Rao",
+    "lines": [
+     115.81,
+     240.0
+    ]
+   }
+  },
+  "last_event_seq": 13
+ }
+}
