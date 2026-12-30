@@ -146,11 +146,26 @@ def test_on_the_internet_nothing_works_without_a_secret(client, monkeypatch):
     monkeypatch.setattr(config, "SESSION_SECRET", "")
     security._secret.cache_clear()
     status = client.get("/api/auth/status").json()
-    assert "SESSION_SECRET" in status["setup_problem"] and not status["authenticated"]
+    assert "Google sign-in is not set up" in status["setup_problem"] and not status["authenticated"]
     assert client.get("/api/health").json()["configured"] is False
     response = client.get("/api/meta", cookies={security.SESSION_COOKIE: "a.b"})
     assert response.status_code == 503 and response.json()["code"] == "not_configured"
     assert client.get("/api/meta", cookies={security.SESSION_COOKIE: ""}).status_code == 401
+    security._secret.cache_clear()
+
+
+def test_google_secret_signs_the_cookies_when_there_is_no_other(monkeypatch):
+    monkeypatch.setattr(config, "IS_VERCEL", True)
+    monkeypatch.setattr(config, "SESSION_SECRET", "")
+    monkeypatch.setattr(config, "GOOGLE_CLIENT_SECRET", "google-secret")
+    security._secret.cache_clear()
+    cookie = security.create_session(security.User("g_1", "g_1", "A", refresh_token="token"))
+    assert security._secret() != b"google-secret"
+    security._secret.cache_clear()  # on another server
+    assert security.read_session(cookie).refresh_token == "token"
+    monkeypatch.setattr(config, "GOOGLE_CLIENT_SECRET", "another-secret")
+    security._secret.cache_clear()
+    assert security.read_session(cookie) is None
     security._secret.cache_clear()
 
 

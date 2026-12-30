@@ -135,7 +135,7 @@ Open `http://127.0.0.1:8000` (separate read-only sharing page: `http://127.0.0.1
 | --- | --- | --- |
 | `GDRIVE_WEB_CLIENT_ID` | Yes | Google Web OAuth client ID |
 | `GOOGLE_WEB_CLIENT_SECRET` | Yes | Google Web OAuth client secret |
-| `SESSION_SECRET` | Yes | Long random text that signs the session cookies: `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
+| `SESSION_SECRET` | Recommended | Long random text that signs the session cookies (without it, the Google client secret is used): `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
 | `GEMINI_API_KEY` | Yes (for OCR) | Google AI Studio key for Gemini Vision extraction |
 | `GEMINI_MODELS` | Optional | Comma-separated fallback list (defaults to `gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-3.8-flash`) |
 | `ENABLE_OPENAI_FALLBACK` | Optional | Strictly `false` by default; capped at `OPENAI_LIFETIME_BUDGET_USD ≤ 0.90` |

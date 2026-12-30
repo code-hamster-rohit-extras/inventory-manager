@@ -51,8 +51,6 @@ LOCAL_OWNER = User("local", "default", "Owner", drive_mode=MASTER_DRIVE)
 
 def setup_problem() -> str:
     """What stops people from signing in, in words for whoever runs the app."""
-    if config.IS_VERCEL and not config.SESSION_SECRET:
-        return "SESSION_SECRET is not set. Add a long random value to the project's environment variables and deploy again."
     if config.IS_VERCEL and not config.GOOGLE_SIGN_IN_ENABLED:
         return "Google sign-in is not set up. Add GDRIVE_WEB_CLIENT_ID and GOOGLE_WEB_CLIENT_SECRET to the project's environment variables."
     return ""
@@ -65,7 +63,9 @@ def _secret() -> bytes:
             log.warning("SESSION_SECRET is short and could be guessed. Use at least 32 random characters.")
         return config.SESSION_SECRET.encode()
     if config.IS_VERCEL:  # a well-known or per-server key would let anybody in, or sign everybody out
-        raise StoreUnavailable(setup_problem(), code="not_configured")
+        if not config.GOOGLE_CLIENT_SECRET:
+            raise StoreUnavailable(setup_problem(), code="not_configured")
+        return hashlib.sha256(b"inv-session-v1:" + config.GOOGLE_CLIENT_SECRET.encode()).hexdigest().encode()
     path = config.APP_CACHE_DIR / "session_secret"
     try:
         if stored := path.read_bytes().strip():
