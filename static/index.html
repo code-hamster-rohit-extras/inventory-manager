@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <title>Inventory Manager</title>
-  <link rel="stylesheet" href="/static/styles.css?v=7">
+  <link rel="stylesheet" href="/static/styles.css?v=8">
 </head>
 <body>
   <header class="app-header">
@@ -59,7 +59,6 @@
     <!-- Intake -->
     <section id="tab-intake" class="tab-panel active">
       <div class="section-intro">
-        <h2>Intake</h2>
         <button class="btn btn-soft" id="btnStartManual">+ Add Manually</button>
       </div>
 
@@ -166,7 +165,6 @@
     <!-- Stock -->
     <section id="tab-stock" class="tab-panel">
       <div class="section-intro">
-        <h2>Stock</h2>
         <div class="toolbar-group">
           <button class="btn btn-sm btn-soft" id="btnSnapShare">Share</button>
           <button class="btn btn-sm" id="btnSnapHtml">HTML</button>
@@ -197,10 +195,6 @@
 
     <!-- New Bill -->
     <section id="tab-newbill" class="tab-panel">
-      <div class="section-intro">
-        <h2>New Bill</h2>
-      </div>
-
       <div class="card">
         <div class="grid grid-4" style="margin-bottom:14px">
           <label class="field">Stockist *
@@ -259,7 +253,6 @@
     <!-- Register -->
     <section id="tab-register" class="tab-panel">
       <div class="section-intro">
-        <h2>Register</h2>
         <button class="btn btn-sm" id="btnRegCsv">CSV</button>
       </div>
 
@@ -301,7 +294,6 @@
     <!-- Settings -->
     <section id="tab-settings" class="tab-panel">
       <div class="section-intro">
-        <h2>Settings</h2>
         <button class="btn btn-sm btn-danger" id="btnSignOut">Sign Out</button>
       </div>
 
@@ -401,6 +393,6 @@
   <datalist id="dlProducts"></datalist>
 
   <div class="toast" id="toast"></div>
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=8"></script>
 </body>
 </html>

@@ -172,12 +172,11 @@ html, body {
 .section-intro {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  justify-content: flex-end;
+  gap: 8px;
   flex-wrap: wrap;
-  margin-bottom: 14px;
+  margin-bottom: 10px;
 }
-.section-intro h2 { margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -0.025em; }
 
 .card {
   background: var(--surface);
