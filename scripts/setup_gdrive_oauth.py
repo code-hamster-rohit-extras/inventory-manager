@@ -1,11 +1,13 @@
-"""One-time Google Drive OAuth2 setup helper (personal 15 GB Gmail Drive, scope: drive.file).
+"""One-time Google Drive OAuth2 setup helper (uses your Web application OAuth Client).
 
 Usage:
   1. In Google Cloud Console -> APIs & Services:
      - Enable "Google Drive API"
-     - Configure OAuth Consent Screen -> External -> Add your Gmail as Test User
-       (IMPORTANT: Publish app to "In production" so the refresh token does NOT expire every 7 days!)
-     - Create OAuth Client ID -> Application type: "Desktop app"
+     - Publish your OAuth Consent Screen ("In production") so the refresh token never expires every 7 days
+     - Create ONE OAuth Client ID -> Application type: "Web application"
+       Authorized redirect URIs:
+         - https://inventory-manager-ebon-pi.vercel.app/api/auth/google/callback
+         - http://127.0.0.1:8000/api/auth/google/callback
   2. Run:
      .venv\\Scripts\\python.exe scripts\\setup_gdrive_oauth.py
   3. Paste Client ID & Client Secret, approve in your browser, and copy the printed env vars
@@ -33,6 +35,10 @@ def _capture_auth_code(port: int, expected_state: str) -> str:
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
+            if parsed.path != "/api/auth/google/callback":
+                self.send_response(404)
+                self.end_headers()
+                return
             qs = urllib.parse.parse_qs(parsed.query)
             if qs.get("state", [""])[0] != expected_state:
                 self.send_response(400)
@@ -55,7 +61,8 @@ def _capture_auth_code(port: int, expected_state: str) -> str:
             return
 
     server = http.server.HTTPServer(("127.0.0.1", port), Handler)
-    server.handle_request()
+    while "code" not in captured and "error" not in captured:
+        server.handle_request()
     server.server_close()
     if "error" in captured:
         raise RuntimeError(f"OAuth failed: {captured['error']}")
@@ -72,8 +79,8 @@ def main() -> None:
     if not client_id or not client_secret:
         raise SystemExit("Client ID and Client Secret are required.")
 
-    port = 8765
-    redirect_uri = f"http://127.0.0.1:{port}/callback"
+    port = 8000
+    redirect_uri = f"http://127.0.0.1:{port}/api/auth/google/callback"
     state = secrets.token_urlsafe(16)
     params = {
         "client_id": client_id,
@@ -146,6 +153,8 @@ def main() -> None:
     print("STORAGE_MODE=gdrive")
     print(f"GDRIVE_CLIENT_ID={client_id}")
     print(f"GDRIVE_CLIENT_SECRET={client_secret}")
+    print(f"GDRIVE_WEB_CLIENT_ID={client_id}")
+    print(f"GDRIVE_WEB_CLIENT_SECRET={client_secret}")
     print(f"GDRIVE_REFRESH_TOKEN={refresh_token}")
     print(f"GDRIVE_ROOT_FOLDER_ID={folder_id}")
     print(f"GDRIVE_ROOT_FOLDER_NAME={folder_name}")
