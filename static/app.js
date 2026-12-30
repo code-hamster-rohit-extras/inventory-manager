@@ -853,6 +853,14 @@
     return items;
   }
 
+  function toggleNewBillPaidFields() {
+    const show = $("nbHasPaid").checked;
+    $("nbPaidWrap").style.display = show ? "flex" : "none";
+    $("nbPayMethodWrap").style.display = show ? "flex" : "none";
+    if (!show) $("nbPaid").value = "0";
+  }
+  $("nbHasPaid").addEventListener("change", toggleNewBillPaidFields);
+
   $("btnCreateBill").addEventListener("click", async () => {
     const stockistId = Number($("nbStockist").value || 0);
     const partyName = $("nbParty").value.trim();
@@ -860,6 +868,7 @@
     if (!partyName) return toast("Enter party name.", true);
     const items = readBillItems("#nbItemsList");
     if (!items.length) return toast("Add at least one item.", true);
+    const hasPaid = $("nbHasPaid").checked;
 
     const btn = $("btnCreateBill");
     btn.disabled = true;
@@ -873,15 +882,15 @@
           party_clinic: $("nbClinic").value.trim(),
           party_phone: $("nbPhone").value.trim(),
           bill_date: $("nbDate").value || todayISO(),
-          amount_paid: Number($("nbPaid").value || 0),
-          payment_method: $("nbPayMethod").value,
+          amount_paid: hasPaid ? Number($("nbPaid").value || 0) : 0,
+          payment_method: hasPaid ? $("nbPayMethod").value : "Cash",
           notes: $("nbNotes").value.trim(),
           items,
         }),
       });
       toast(`Created ${bill.bill_number}`);
       $("nbParty").value = ""; $("nbClinic").value = ""; $("nbPhone").value = "";
-      $("nbPaid").value = "0"; $("nbNotes").value = "";
+      $("nbHasPaid").checked = false; toggleNewBillPaidFields(); $("nbNotes").value = "";
       await Promise.all([loadMeta(), loadStockistLots(stockistId), loadHomeKpis()]);
       openBillModal(bill);
     } catch (err) {

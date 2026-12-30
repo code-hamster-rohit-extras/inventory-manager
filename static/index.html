@@ -203,29 +203,33 @@
           <label class="field">Party *
             <input id="nbParty" list="dlParties" placeholder="Party name">
           </label>
-          <label class="field">Clinic / Firm
+          <label class="field">Clinic / Firm / Place
             <input id="nbClinic" placeholder="Optional">
           </label>
-          <label class="field">Phone
+          <label class="field">Party WhatsApp
             <input id="nbPhone" placeholder="WhatsApp number">
           </label>
           <label class="field">Date
             <input id="nbDate" type="date">
           </label>
-          <label class="field">Paid (&#8377;)
+          <label class="field">Notes
+            <input id="nbNotes" placeholder="Optional">
+          </label>
+          <label class="check-line span-full">
+            <input type="checkbox" id="nbHasPaid"> Party has paid
+          </label>
+          <label class="field" id="nbPaidWrap" style="display:none">Paid (&#8377;)
             <input id="nbPaid" type="number" step="0.01" min="0" value="0">
           </label>
-          <label class="field">Method
+          <label class="field" id="nbPayMethodWrap" style="display:none">Method
             <select id="nbPayMethod">
               <option value="Cash">Cash</option>
               <option value="UPI">UPI</option>
               <option value="Bank/NEFT">Bank / NEFT</option>
               <option value="Cheque">Cheque</option>
               <option value="Card">Card</option>
+              <option value="Other">Other</option>
             </select>
-          </label>
-          <label class="field">Notes
-            <input id="nbNotes" placeholder="Optional">
           </label>
         </div>
 
@@ -393,6 +397,6 @@
   <datalist id="dlProducts"></datalist>
 
   <div class="toast" id="toast"></div>
-  <script src="/static/app.js?v=9"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>
