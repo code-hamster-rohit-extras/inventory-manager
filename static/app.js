@@ -312,6 +312,21 @@
     $("setBizDlNo").value = s.business_dl_no || "";
     $("setFooter").value = s.payment_footer || "";
     if ($("catCompaniesBox")) renderCatalog();
+
+    // Keep open Intake dropdowns synced with latest Master Catalog
+    const curRvComp = readCombo($("rvCompanySel"), $("rvCompany"));
+    const curRvStk = readCombo($("rvStockistSel"), $("rvStockist"));
+    if ($("rvCompanySel")) {
+      populateCombo($("rvCompanySel"), $("rvCompany"), (state.meta.companies || []).map((c) => c.name), curRvComp, "Select company...", "+ New company...");
+    }
+    if ($("rvStockistSel")) {
+      populateCombo($("rvStockistSel"), $("rvStockist"), (state.meta.stockists || []).map((s) => s.name), curRvStk, "Select stockist...", "+ New stockist...");
+    }
+    document.querySelectorAll("#reviewItemsList .item-card").forEach((card) => {
+      const sel = card.querySelector(".r-name-sel");
+      const inp = card.querySelector(".r-name");
+      if (sel && inp) populateProductCombo(sel, inp, readCombo(sel, inp), curRvComp);
+    });
   }
 
   // ---------- Intake ----------
@@ -440,19 +455,29 @@
     }
   });
 
-  $("btnStartManual").addEventListener("click", () => {
+  function setUploadOpen(open, shouldScroll = false) {
+    const dz = $("uploadDropZone");
+    const btn = $("btnToggleUpload");
+    if (!dz || !btn) return;
+    dz.style.display = open ? "block" : "none";
+    btn.textContent = open ? "Hide Upload Bills" : "Upload Bills / Photos / PDF";
+    if (open && shouldScroll) dz.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  $("btnToggleUpload")?.addEventListener("click", () => {
+    const open = $("uploadDropZone").style.display === "none";
+    setUploadOpen(open, open);
+  });
+
+  function openBlankManualForm(shouldScroll = false) {
     state.stagedImages = [];
     state.reviewMode = "MANUAL";
     openReviewForm({
       company_name: "", stockist_name: "", bill_no: "", bill_date: todayISO(), document_type: "manual",
       grand_total: 0, notes: "", extra_fields: {}, review_flags: [],
       items: [{ product_name: "", batch_no: "", expiry_date: "", qty: 1, free_qty: 0, purchase_rate: 0, mrp: 0, sale_rate: 0, discount_pct: 0, gst_pct: 0, line_total: 0, confidence: "high", warnings: [], extra_fields: {} }],
-    }, [], []);
-  });
-
-  $("btnCloseReview").addEventListener("click", () => {
-    $("reviewCard").style.display = "none";
-  });
+    }, [], [], shouldScroll);
+  }
+  $("btnStartManual").addEventListener("click", () => openBlankManualForm(true));
 
   wireCombo($("rvCompanySel"), $("rvCompany"), () => {
     const comp = readCombo($("rvCompanySel"), $("rvCompany"));
@@ -472,11 +497,12 @@
     }
   });
 
-  function openReviewForm(data, stagedImages, duplicates) {
+  function openReviewForm(data, stagedImages, duplicates, shouldScroll = true) {
     state.reviewMeta = {
       ai_provider: data.ai_provider || "", ai_model: data.ai_model || "",
       raw_ai_json: data.raw_ai_json || "", extra_fields: data.extra_fields || {},
     };
+    if ($("reviewTitle")) $("reviewTitle").textContent = state.reviewMode === "AI" ? "Review Entry" : "Add Manually";
     $("reviewModeBadge").textContent = state.reviewMode === "AI" ? (data.ai_model || "AI") : "MANUAL";
     $("reviewModeBadge").className = `badge ${state.reviewMode === "AI" ? "badge-ai" : "badge-manual"}`;
 
@@ -514,7 +540,7 @@
     (data.items && data.items.length ? data.items : [{}]).forEach((item) => addReviewItemCard(item));
 
     $("reviewCard").style.display = "block";
-    $("reviewCard").scrollIntoView({ behavior: "smooth", block: "start" });
+    if (shouldScroll) $("reviewCard").scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   function renumberCards(containerSelector) {
@@ -655,13 +681,14 @@
         }),
       });
       toast(`Saved Doc #${res.doc_id}`);
-      $("reviewCard").style.display = "none";
       state.selectedFiles = [];
       state.stagedImages = [];
       $("intakeText").value = "";
       renderSelectedThumbs();
       $("extractStatus").textContent = "";
+      setUploadOpen(false);
       await Promise.all([loadMeta(), loadIntakeHistory(), loadHomeKpis()]);
+      openBlankManualForm(false);
     } catch (err) {
       toast(err.message, true);
     } finally {
@@ -2230,6 +2257,7 @@
   // Boot
   async function bootData() {
     await Promise.all([loadMeta(), loadIntakeHistory(), loadHomeKpis()]);
+    if (!document.querySelector("#reviewItemsList .item-card")) openBlankManualForm(false);
     const reqTab = new URLSearchParams(window.location.search).get("tab");
     if (reqTab && reqTab !== "intake" && ["stock", "newbill", "register", "settings", "analytics"].includes(reqTab)) {
       switchTab(reqTab);

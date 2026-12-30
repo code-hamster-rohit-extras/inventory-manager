@@ -69,43 +69,17 @@
   <main class="container">
     <!-- Intake -->
     <section id="tab-intake" class="tab-panel active">
-      <div class="card">
-        <button class="btn btn-primary btn-lg manual-hero" id="btnStartManual">+ Add Manually</button>
-
-        <div class="upload-zone" id="uploadDropZone">
-          <h3>Upload bills or paste notes</h3>
-          <p>Photos, PDFs, text files, or typed notes — mix freely.</p>
-          <div class="upload-actions">
-            <label class="btn btn-lg" style="margin:0">
-              Camera
-              <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden>
-            </label>
-            <label class="btn btn-lg" style="margin:0">
-              Photos / PDF / Text
-              <input type="file" id="galleryInput" accept="image/*,application/pdf,.pdf,.txt,.csv,.tsv,text/plain,text/csv" multiple hidden>
-            </label>
-            <button class="btn btn-soft btn-lg" id="btnExtractAI" disabled>Extract</button>
-            <button class="btn btn-lg" id="btnClearPhotos" style="display:none">Clear</button>
-          </div>
-          <label class="field" style="text-align:left;margin-top:12px">Paste or type bill text
-            <textarea id="intakeText" placeholder="Paste WhatsApp list, invoice text, batch/expiry notes..."></textarea>
-          </label>
-          <div class="thumbs" id="selectedThumbs"></div>
-          <div id="extractStatus" class="muted" style="margin-top:8px"></div>
-        </div>
-      </div>
-
-      <div class="card" id="reviewCard" style="display:none;border-color:#99f6e4">
+      <div class="card" id="reviewCard" style="border-color:#99f6e4">
         <h2 class="card-title">
-          <span id="reviewTitle">Review Entry</span>
+          <span id="reviewTitle">Add Manually</span>
           <div class="toolbar-group">
-            <span class="badge badge-ai" id="reviewModeBadge">AI</span>
-            <button class="btn btn-sm" id="btnCloseReview">Cancel</button>
+            <span class="badge badge-manual" id="reviewModeBadge">MANUAL</span>
+            <button class="btn btn-sm" id="btnStartManual" type="button">Reset</button>
           </div>
         </h2>
         <div id="reviewAlerts"></div>
-        <div id="reviewLayout" class="split-review">
-          <div class="review-images" id="reviewImagesCol"></div>
+        <div id="reviewLayout">
+          <div class="review-images" id="reviewImagesCol" style="display:none"></div>
           <div>
             <div class="grid grid-3" style="margin-bottom:12px">
               <label class="field">Company
@@ -129,7 +103,7 @@
                   <option value="handwritten_slip">Handwritten Slip</option>
                   <option value="product_photo">Product Pack</option>
                   <option value="mixed">Mixed</option>
-                  <option value="manual">Manual</option>
+                  <option value="manual" selected>Manual</option>
                 </select>
               </label>
               <label class="field">Total (&#8377;)
@@ -151,6 +125,32 @@
               <button class="btn btn-primary btn-lg" id="btnCommitIntake">Save Stock</button>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <button class="btn btn-soft btn-lg manual-hero" id="btnToggleUpload" type="button" style="margin-bottom:0">Upload Bills / Photos / PDF</button>
+
+        <div class="upload-zone" id="uploadDropZone" style="display:none;margin-top:14px">
+          <h3>Upload bills or paste notes</h3>
+          <p>Photos, PDFs, text files, or typed notes — mix freely.</p>
+          <div class="upload-actions">
+            <label class="btn btn-lg" style="margin:0">
+              Camera
+              <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden>
+            </label>
+            <label class="btn btn-lg" style="margin:0">
+              Photos / PDF / Text
+              <input type="file" id="galleryInput" accept="image/*,application/pdf,.pdf,.txt,.csv,.tsv,text/plain,text/csv" multiple hidden>
+            </label>
+            <button class="btn btn-soft btn-lg" id="btnExtractAI" disabled>Extract</button>
+            <button class="btn btn-lg" id="btnClearPhotos" style="display:none">Clear</button>
+          </div>
+          <label class="field" style="text-align:left;margin-top:12px">Paste or type bill text
+            <textarea id="intakeText" placeholder="Paste WhatsApp list, invoice text, batch/expiry notes..."></textarea>
+          </label>
+          <div class="thumbs" id="selectedThumbs"></div>
+          <div id="extractStatus" class="muted" style="margin-top:8px"></div>
         </div>
       </div>
 
@@ -541,6 +541,6 @@
     </div>
   </div>
   <div class="toast" id="toast"></div>
-  <script src="/static/app.js?v=19"></script>
+  <script src="/static/app.js?v=20"></script>
 </body>
 </html>
