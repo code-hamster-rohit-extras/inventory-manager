@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import mimetypes
 import re
 import threading
@@ -119,8 +120,13 @@ def round_money(value: Any, default: float = 0.0) -> float:
     if value is None or value == "":
         return default
     try:
-        return round(float(value), 2)
+        f = float(value)
+        if not math.isfinite(f):
+            raise ValueError("Invalid numeric value.")
+        return round(f, 2)
     except (ValueError, TypeError):
+        if isinstance(value, (int, float)):
+            raise ValueError("Invalid numeric value.")
         return default
 
 
@@ -128,8 +134,13 @@ def round_qty(value: Any, default: float = 0.0) -> float:
     if value is None or value == "":
         return default
     try:
-        return round(float(value), 3)
+        f = float(value)
+        if not math.isfinite(f):
+            raise ValueError("Invalid quantity value.")
+        return round(f, 3)
     except (ValueError, TypeError):
+        if isinstance(value, (int, float)):
+            raise ValueError("Invalid quantity value.")
         return default
 
 
@@ -159,7 +170,7 @@ def _recompute_payment_totals(bill: dict[str, Any]) -> None:
     bill["amount_paid"] = paid
     if bill.get("is_void"):
         bill["payment_status"] = "VOID"
-    elif paid >= net and net > 0:
+    elif paid >= net:
         bill["payment_status"] = "PAID"
     elif paid > 0:
         bill["payment_status"] = "PARTIAL"
@@ -616,6 +627,17 @@ class InventoryStore:
                 mapped = "stockist_id" if (translate_v1_to_v2 and c_name == "party_id") else ("party_id" if (translate_v1_to_v2 and c_name == "doctor_id") else c_name)
                 s["counters"][mapped] = max(int(s["counters"].get(mapped, 0)), int(c_val))
 
+        elif etype == "catalog_saved":
+            table_key = p["table_key"]
+            id_col = p["id_col"]
+            rec = p["record"]
+            s[table_key][str(rec[id_col])] = rec
+            if p.get("counter_val"):
+                s["counters"][id_col] = max(int(s["counters"].get(id_col, 0)), int(p["counter_val"]))
+
+        elif etype == "catalog_deleted":
+            s[p["table_key"]].pop(str(p["id_val"]), None)
+
         elif etype == "stock_adjusted":
             s["stock_movements"].append(p["movement"])
             s["counters"]["movement_id"] = max(int(s["counters"]["movement_id"]), int(p["movement"]["movement_id"]))
@@ -967,25 +989,278 @@ class InventoryStore:
     def get_meta(self) -> dict[str, Any]:
         with self._lock:
             s = self._state
+            comp_by_norm = {
+                normalize_text(c.get("name")): int(c["company_id"])
+                for c in s["companies"].values()
+                if c.get("name")
+            }
+            products_out = []
+            for pr in s["products"].values():
+                cid = pr.get("company_id")
+                if not cid and pr.get("manufacturer"):
+                    cid = comp_by_norm.get(normalize_text(pr.get("manufacturer")))
+                products_out.append(
+                    {
+                        "product_id": pr["product_id"],
+                        "canonical_name": pr["canonical_name"],
+                        "company_id": int(cid) if cid else None,
+                        "manufacturer": pr.get("manufacturer", ""),
+                        "pack_size": pr.get("pack_size", ""),
+                        "hsn_code": pr.get("hsn_code", ""),
+                    }
+                )
             return {
                 "companies": sorted(
-                    [{"company_id": c["company_id"], "name": c["name"], "phone": c.get("phone", "")} for c in s["companies"].values()],
+                    [
+                        {
+                            "company_id": c["company_id"],
+                            "name": c["name"],
+                            "phone": c.get("phone", ""),
+                            "address": c.get("address", ""),
+                        }
+                        for c in s["companies"].values()
+                    ],
                     key=lambda x: x["name"].lower(),
                 ),
                 "stockists": sorted(
-                    [{"stockist_id": st["stockist_id"], "name": st["name"], "phone": st.get("phone", "")} for st in s["stockists"].values()],
+                    [
+                        {
+                            "stockist_id": st["stockist_id"],
+                            "name": st["name"],
+                            "phone": st.get("phone", ""),
+                            "address": st.get("address", ""),
+                        }
+                        for st in s["stockists"].values()
+                    ],
                     key=lambda x: x["name"].lower(),
                 ),
                 "parties": sorted(
-                    [{"party_id": p["party_id"], "name": p["name"], "clinic_name": p.get("clinic_name", ""), "phone": p.get("phone", "")} for p in s["parties"].values()],
+                    [
+                        {
+                            "party_id": p["party_id"],
+                            "name": p["name"],
+                            "clinic_name": p.get("clinic_name", ""),
+                            "phone": p.get("phone", ""),
+                        }
+                        for p in s["parties"].values()
+                    ],
                     key=lambda x: x["name"].lower(),
                 ),
-                "products": sorted(
-                    [{"product_id": pr["product_id"], "canonical_name": pr["canonical_name"], "manufacturer": pr.get("manufacturer", ""), "pack_size": pr.get("pack_size", ""), "hsn_code": pr.get("hsn_code", "")} for pr in s["products"].values()],
-                    key=lambda x: x["canonical_name"].lower(),
-                ),
+                "products": sorted(products_out, key=lambda x: x["canonical_name"].lower()),
                 "settings": dict(s["settings"]),
             }
+
+    # ---------- Master Catalog CRUD ----------
+
+    def save_company(self, name: str, phone: str = "", address: str = "", company_id: int | None = None) -> dict[str, Any]:
+        clean = re.sub(r"\s+", " ", (name or "").strip())
+        if not clean:
+            raise ValueError("Company name is required.")
+        norm = normalize_text(clean)
+        with self._lock:
+            for existing in self._state["companies"].values():
+                if int(existing["company_id"]) != int(company_id or 0) and existing.get("normalized_name") == norm:
+                    raise ValueError(f"Company '{existing['name']}' already exists.")
+            if company_id:
+                cur = self._state["companies"].get(str(company_id))
+                if not cur:
+                    raise ValueError("Company not found.")
+                rec = copy.deepcopy(cur)
+                rec["name"] = clean
+                rec["normalized_name"] = norm
+                rec["phone"] = phone.strip()
+                rec["address"] = address.strip()
+                cval = None
+            else:
+                new_id = int(self._state["counters"]["company_id"]) + 1
+                rec = {
+                    "company_id": new_id,
+                    "name": clean,
+                    "normalized_name": norm,
+                    "phone": phone.strip(),
+                    "gstin": "",
+                    "address": address.strip(),
+                    "notes": "",
+                    "created_at": utc_now_iso(),
+                }
+                cval = new_id
+            self._record_event("catalog_saved", {"table_key": "companies", "id_col": "company_id", "record": rec, "counter_val": cval})
+            return rec
+
+    def delete_company(self, company_id: int) -> None:
+        with self._lock:
+            if str(company_id) not in self._state["companies"]:
+                raise ValueError("Company not found.")
+            comp_norm = normalize_text(self._state["companies"][str(company_id)].get("name"))
+            if any(int(l.get("company_id") or 0) == int(company_id) for l in self._state["stock_lots"].values()):
+                raise ValueError("Cannot delete: this company is used by stock lots.")
+            if any(int(sd.get("company_id") or 0) == int(company_id) for sd in self._state["source_documents"].values()):
+                raise ValueError("Cannot delete: this company is used by intake docs.")
+            if any(
+                int(pr.get("company_id") or 0) == int(company_id)
+                or (not pr.get("company_id") and normalize_text(pr.get("manufacturer")) == comp_norm)
+                for pr in self._state["products"].values()
+            ):
+                raise ValueError("Remove products under this company first.")
+            self._record_event("catalog_deleted", {"table_key": "companies", "id_val": int(company_id)})
+
+    def save_product(
+        self,
+        name: str,
+        company_id: int | None = None,
+        hsn_code: str = "",
+        pack_size: str = "",
+        product_id: int | None = None,
+    ) -> dict[str, Any]:
+        clean = re.sub(r"\s+", " ", (name or "").strip())
+        if not clean:
+            raise ValueError("Product name is required.")
+        norm = normalize_text(clean)
+        with self._lock:
+            mfg = ""
+            cid_val: int | None = None
+            if company_id:
+                comp = self._state["companies"].get(str(company_id))
+                if not comp:
+                    raise ValueError("Selected company not found.")
+                cid_val = int(company_id)
+                mfg = comp.get("name", "")
+            for existing in self._state["products"].values():
+                if int(existing["product_id"]) != int(product_id or 0) and existing.get("normalized_name") == norm:
+                    raise ValueError(f"Product '{existing['canonical_name']}' already exists.")
+            now = utc_now_iso()
+            if product_id:
+                cur = self._state["products"].get(str(product_id))
+                if not cur:
+                    raise ValueError("Product not found.")
+                rec = copy.deepcopy(cur)
+                rec["canonical_name"] = clean
+                rec["normalized_name"] = norm
+                rec["company_id"] = cid_val
+                rec["manufacturer"] = mfg
+                rec["hsn_code"] = hsn_code.strip()
+                rec["pack_size"] = pack_size.strip()
+                rec["updated_at"] = now
+                cval = None
+            else:
+                new_id = int(self._state["counters"]["product_id"]) + 1
+                rec = {
+                    "product_id": new_id,
+                    "canonical_name": clean,
+                    "normalized_name": norm,
+                    "company_id": cid_val,
+                    "manufacturer": mfg,
+                    "hsn_code": hsn_code.strip(),
+                    "pack_size": pack_size.strip(),
+                    "category": "",
+                    "aliases": [],
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                cval = new_id
+            self._record_event("catalog_saved", {"table_key": "products", "id_col": "product_id", "record": rec, "counter_val": cval})
+            return rec
+
+    def delete_product(self, product_id: int) -> None:
+        with self._lock:
+            if str(product_id) not in self._state["products"]:
+                raise ValueError("Product not found.")
+            if any(int(l.get("product_id") or 0) == int(product_id) for l in self._state["stock_lots"].values()):
+                raise ValueError("Cannot delete: this product is used by stock lots.")
+            if any(int(it.get("product_id") or 0) == int(product_id) for it in self._state["source_document_items"].values()):
+                raise ValueError("Cannot delete: this product is used by intake docs.")
+            self._record_event("catalog_deleted", {"table_key": "products", "id_val": int(product_id)})
+
+    def save_stockist(self, name: str, phone: str = "", address: str = "", stockist_id: int | None = None) -> dict[str, Any]:
+        clean = re.sub(r"\s+", " ", (name or "").strip())
+        if not clean:
+            raise ValueError("Stockist name is required.")
+        norm = normalize_text(clean)
+        with self._lock:
+            for existing in self._state["stockists"].values():
+                if int(existing["stockist_id"]) != int(stockist_id or 0) and existing.get("normalized_name") == norm:
+                    raise ValueError(f"Stockist '{existing['name']}' already exists.")
+            if stockist_id:
+                cur = self._state["stockists"].get(str(stockist_id))
+                if not cur:
+                    raise ValueError("Stockist not found.")
+                rec = copy.deepcopy(cur)
+                rec["name"] = clean
+                rec["normalized_name"] = norm
+                rec["phone"] = phone.strip()
+                rec["address"] = address.strip()
+                cval = None
+            else:
+                new_id = int(self._state["counters"]["stockist_id"]) + 1
+                rec = {
+                    "stockist_id": new_id,
+                    "name": clean,
+                    "normalized_name": norm,
+                    "phone": phone.strip(),
+                    "gstin": "",
+                    "address": address.strip(),
+                    "notes": "",
+                    "created_at": utc_now_iso(),
+                }
+                cval = new_id
+            self._record_event("catalog_saved", {"table_key": "stockists", "id_col": "stockist_id", "record": rec, "counter_val": cval})
+            return rec
+
+    def delete_stockist(self, stockist_id: int) -> None:
+        with self._lock:
+            if str(stockist_id) not in self._state["stockists"]:
+                raise ValueError("Stockist not found.")
+            if any(int(l.get("stockist_id") or 0) == int(stockist_id) for l in self._state["stock_lots"].values()):
+                raise ValueError("Cannot delete: this stockist has stock lots.")
+            if any(int(sd.get("stockist_id") or 0) == int(stockist_id) for sd in self._state["source_documents"].values()):
+                raise ValueError("Cannot delete: this stockist is used by intake docs.")
+            if any(int(b.get("stockist_id") or 0) == int(stockist_id) for b in self._state["sale_bills"].values()):
+                raise ValueError("Cannot delete: this stockist is used by bills.")
+            self._record_event("catalog_deleted", {"table_key": "stockists", "id_val": int(stockist_id)})
+
+    def save_party(self, name: str, clinic_name: str = "", phone: str = "", party_id: int | None = None) -> dict[str, Any]:
+        clean = re.sub(r"\s+", " ", (name or "").strip())
+        if not clean:
+            raise ValueError("Party name is required.")
+        norm = normalize_text(clean)
+        with self._lock:
+            for existing in self._state["parties"].values():
+                if int(existing["party_id"]) != int(party_id or 0) and existing.get("normalized_name") == norm:
+                    raise ValueError(f"Party '{existing['name']}' already exists.")
+            if party_id:
+                cur = self._state["parties"].get(str(party_id))
+                if not cur:
+                    raise ValueError("Party not found.")
+                rec = copy.deepcopy(cur)
+                rec["name"] = clean
+                rec["normalized_name"] = norm
+                rec["clinic_name"] = clinic_name.strip()
+                rec["phone"] = phone.strip()
+                cval = None
+            else:
+                new_id = int(self._state["counters"]["party_id"]) + 1
+                rec = {
+                    "party_id": new_id,
+                    "name": clean,
+                    "normalized_name": norm,
+                    "clinic_name": clinic_name.strip(),
+                    "phone": phone.strip(),
+                    "gstin": "",
+                    "address": "",
+                    "notes": "",
+                    "created_at": utc_now_iso(),
+                }
+                cval = new_id
+            self._record_event("catalog_saved", {"table_key": "parties", "id_col": "party_id", "record": rec, "counter_val": cval})
+            return rec
+
+    def delete_party(self, party_id: int) -> None:
+        with self._lock:
+            if str(party_id) not in self._state["parties"]:
+                raise ValueError("Party not found.")
+            if any(int(b.get("party_id") or 0) == int(party_id) for b in self._state["sale_bills"].values()):
+                raise ValueError("Cannot delete: this party is used by bills.")
+            self._record_event("catalog_deleted", {"table_key": "parties", "id_val": int(party_id)})
 
     def get_active_product_count(self) -> int:
         with self._lock:
@@ -1046,6 +1321,7 @@ class InventoryStore:
         matched_product_id: int | None,
         staged_products: dict[int, dict[str, Any]],
         temp_counters: dict[str, int],
+        company_id: int | None = None,
     ) -> int:
         clean = re.sub(r"\s+", " ", (name or "").strip())
         if not clean:
@@ -1077,6 +1353,8 @@ class InventoryStore:
                     prod["hsn_code"] = hsn_code.strip(); changed = True
                 if not prod.get("pack_size") and pack_size.strip():
                     prod["pack_size"] = pack_size.strip(); changed = True
+                if not prod.get("company_id") and company_id:
+                    prod["company_id"] = int(company_id); changed = True
                 if changed:
                     prod["updated_at"] = now
                     staged_products[int(prod["product_id"])] = prod
@@ -1088,6 +1366,7 @@ class InventoryStore:
             "product_id": pid,
             "canonical_name": clean,
             "normalized_name": norm,
+            "company_id": int(company_id) if company_id else None,
             "manufacturer": manufacturer.strip(),
             "hsn_code": hsn_code.strip(),
             "pack_size": pack_size.strip(),
@@ -1214,6 +1493,8 @@ class InventoryStore:
                     raise ValueError("Every item line must have a product name.")
                 qty = round_qty(item.get("qty"))
                 free_qty = round_qty(item.get("free_qty"))
+                if qty < 0 or free_qty < 0:
+                    raise ValueError(f"Item '{product_name}' cannot have negative quantity.")
                 total_units = round_qty(qty + free_qty)
                 if total_units <= 0:
                     raise ValueError(f"Item '{product_name}' must have quantity > 0.")
@@ -1227,11 +1508,19 @@ class InventoryStore:
                 purchase_rate = round_money(item.get("purchase_rate"))
                 mrp = round_money(item.get("mrp"))
                 sale_rate = round_money(item.get("sale_rate"))
+                if purchase_rate < 0 or mrp < 0 or sale_rate < 0:
+                    raise ValueError(f"Item '{product_name}' cannot have negative prices.")
                 if sale_rate <= 0:
                     sale_rate = mrp if mrp > 0 else purchase_rate
                 discount_pct = round_money(item.get("discount_pct"))
                 gst_pct = round_money(item.get("gst_pct"))
+                if discount_pct < 0 or discount_pct > 100:
+                    raise ValueError(f"Item '{product_name}' discount % must be between 0 and 100.")
+                if gst_pct < 0 or gst_pct > 100:
+                    raise ValueError(f"Item '{product_name}' GST % must be between 0 and 100.")
                 line_total = round_money(item.get("line_total"))
+                if line_total < 0:
+                    raise ValueError(f"Item '{product_name}' line total cannot be negative.")
                 if line_total <= 0 and qty > 0 and purchase_rate > 0:
                     line_total = round_money(qty * purchase_rate * (1 - discount_pct / 100.0) * (1 + gst_pct / 100.0))
                 computed_total += line_total
@@ -1251,6 +1540,7 @@ class InventoryStore:
                     matched_product_id=item.get("matched_product_id"),
                     staged_products=staged_products,
                     temp_counters=tc,
+                    company_id=company_id,
                 )
 
                 tc["line_id"] += 1
@@ -1818,9 +2108,17 @@ class InventoryStore:
             ptr = round_money(ptr_in, default=float(lot.get("sale_rate") or lot.get("mrp") or lot.get("purchase_rate") or 0))
             mrp_in = it.get("mrp") if it.get("mrp") is not None else it.get("mrp_snapshot")
             mrp_snap = round_money(mrp_in, default=float(lot.get("mrp") or 0))
-            bonus_pct = max(min(round_money(it.get("bonus_pct")), 100.0), 0.0)
-            disc_pct = max(min(round_money(it.get("discount_pct")), 100.0), 0.0)
-            gst_pct = max(round_money(it.get("gst_pct")), 0.0)
+            if ptr < 0 or mrp_snap < 0:
+                raise ValueError("MRP and PTR cannot be negative.")
+            bonus_pct = round_money(it.get("bonus_pct"))
+            disc_pct = round_money(it.get("discount_pct"))
+            gst_pct = round_money(it.get("gst_pct"))
+            if bonus_pct < 0 or bonus_pct > 100:
+                raise ValueError("Bonus % must be between 0 and 100.")
+            if disc_pct < 0 or disc_pct > 100:
+                raise ValueError("Discount % must be between 0 and 100.")
+            if gst_pct < 0 or gst_pct > 100:
+                raise ValueError("GST % must be between 0 and 100.")
 
             calc = calc_bill_line_amounts(qty, ptr, bonus_pct, disc_pct, gst_pct)
             subtotal += calc["gross"]
@@ -1863,6 +2161,10 @@ class InventoryStore:
             if not stockist_id:
                 raise ValueError("Stockist is required.")
             stockist_id = int(stockist_id)
+            if str(stockist_id) not in self._state["stockists"] and not any(
+                tk == "stockists" and int(ent["stockist_id"]) == stockist_id for tk, _, ent in staged_entities
+            ):
+                raise ValueError("Selected stockist not found.")
 
             party_id = payload.get("party_id")
             party_name = (payload.get("party_name") or "").strip()
@@ -1878,6 +2180,10 @@ class InventoryStore:
             if not party_id:
                 raise ValueError("Party name is required.")
             party_id = int(party_id)
+            if str(party_id) not in self._state["parties"] and not any(
+                tk == "parties" and int(ent["party_id"]) == party_id for tk, _, ent in staged_entities
+            ):
+                raise ValueError("Selected party not found.")
 
             bal = self._lot_balances_map()
             validated_lines, subtotal, bonus_total, discount_total, tax_total, net_total = self._validate_bill_items(
@@ -1897,7 +2203,10 @@ class InventoryStore:
             pdf_rel_path = f"{month_folder}/{bill_number}_{slugify_name(pty_obj.get('name', 'Party'))}.pdf"
 
             payments = []
-            initial_paid = max(round_money(payload.get("amount_paid")), 0.0)
+            raw_paid = round_money(payload.get("amount_paid"))
+            if raw_paid < 0:
+                raise ValueError("Initial payment cannot be negative.")
+            initial_paid = raw_paid
             if initial_paid > 0:
                 tc["payment_id"] = int(tc.get("payment_id", 0)) + 1
                 payments.append(

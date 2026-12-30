@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <title>Inventory Manager</title>
-  <link rel="stylesheet" href="/static/styles.css?v=13">
+  <link rel="stylesheet" href="/static/styles.css?v=15">
 </head>
 <body>
   <header class="app-header">
@@ -61,39 +61,27 @@
   <main class="container">
     <!-- Intake -->
     <section id="tab-intake" class="tab-panel active">
-      <div class="section-intro">
-        <button class="btn btn-soft" id="btnStartManual">+ Add Manually</button>
-      </div>
-
-      <div class="stats-row" id="homeKpis">
-        <div class="stat-card clickable" data-jump="stock"><small>Products</small><strong id="kpiProducts">&mdash;</strong></div>
-        <div class="stat-card clickable" data-jump="register"><small>Bills</small><strong id="kpiBills">&mdash;</strong></div>
-        <div class="stat-card clickable" data-jump="register"><small>Billed</small><strong id="kpiBilled">&mdash;</strong></div>
-        <div class="stat-card clickable" data-jump="register"><small>Due</small><strong id="kpiDue" style="color:var(--red)">&mdash;</strong></div>
-      </div>
-
       <div class="card">
-        <div class="stepper" id="intakeStepper">
-          <div class="step-item active" id="step1"><span class="step-num">1</span><span>Upload</span></div>
-          <div class="step-item" id="step2"><span class="step-num">2</span><span>Extract</span></div>
-          <div class="step-item" id="step3"><span class="step-num">3</span><span>Save</span></div>
-        </div>
+        <button class="btn btn-primary btn-lg manual-hero" id="btnStartManual">+ Add Manually</button>
 
         <div class="upload-zone" id="uploadDropZone">
-          <h3>Upload bill photos</h3>
-          <p>Printed bills, challans, slips, or product boxes.</p>
+          <h3>Upload bills or paste notes</h3>
+          <p>Photos, PDFs, text files, or typed notes — mix freely.</p>
           <div class="upload-actions">
-            <label class="btn btn-primary btn-lg" style="margin:0">
+            <label class="btn btn-lg" style="margin:0">
               Camera
               <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden>
             </label>
             <label class="btn btn-lg" style="margin:0">
-              Gallery
-              <input type="file" id="galleryInput" accept="image/*" multiple hidden>
+              Photos / PDF / Text
+              <input type="file" id="galleryInput" accept="image/*,application/pdf,.pdf,.txt,.csv,.tsv,text/plain,text/csv" multiple hidden>
             </label>
-            <button class="btn btn-primary btn-lg" id="btnExtractAI" disabled>Extract</button>
+            <button class="btn btn-soft btn-lg" id="btnExtractAI" disabled>Extract</button>
             <button class="btn btn-lg" id="btnClearPhotos" style="display:none">Clear</button>
           </div>
+          <label class="field" style="text-align:left;margin-top:12px">Paste or type bill text
+            <textarea id="intakeText" placeholder="Paste WhatsApp list, invoice text, batch/expiry notes..."></textarea>
+          </label>
           <div class="thumbs" id="selectedThumbs"></div>
           <div id="extractStatus" class="muted" style="margin-top:8px"></div>
         </div>
@@ -113,10 +101,12 @@
           <div>
             <div class="grid grid-3" style="margin-bottom:12px">
               <label class="field">Company
-                <input id="rvCompany" list="dlCompanies" placeholder="Company name">
+                <select id="rvCompanySel"></select>
+                <input id="rvCompany" class="combo-input" placeholder="New company name" style="display:none">
               </label>
               <label class="field">Stockist *
-                <input id="rvStockist" list="dlStockists" placeholder="Stockist name" required>
+                <select id="rvStockistSel"></select>
+                <input id="rvStockist" class="combo-input" placeholder="New stockist name" style="display:none">
               </label>
               <label class="field">Bill No.
                 <input id="rvBillNo" placeholder="INV-123">
@@ -135,7 +125,7 @@
                 </select>
               </label>
               <label class="field">Total (&#8377;)
-                <input id="rvGrandTotal" type="number" step="0.01" placeholder="0.00">
+                <input id="rvGrandTotal" type="number" step="0.01" min="0" placeholder="0.00">
               </label>
               <label class="field span-full">Notes
                 <input id="rvNotes" placeholder="Optional note">
@@ -154,6 +144,13 @@
             </div>
           </div>
         </div>
+      </div>
+
+      <div class="stats-row" id="homeKpis">
+        <div class="stat-card clickable" data-jump="stock"><small>Products</small><strong id="kpiProducts">&mdash;</strong></div>
+        <div class="stat-card clickable" data-jump="register"><small>Bills</small><strong id="kpiBills">&mdash;</strong></div>
+        <div class="stat-card clickable" data-jump="register"><small>Billed</small><strong id="kpiBilled">&mdash;</strong></div>
+        <div class="stat-card clickable" data-jump="register"><small>Due</small><strong id="kpiDue" style="color:var(--red)">&mdash;</strong></div>
       </div>
 
       <div class="card">
@@ -204,7 +201,8 @@
             <select id="nbStockist"><option value="">Select stockist...</option></select>
           </label>
           <label class="field">Party *
-            <input id="nbParty" list="dlParties" placeholder="Party name">
+            <select id="nbPartySel"></select>
+            <input id="nbParty" class="combo-input" placeholder="New party name" style="display:none">
           </label>
           <label class="field">Clinic / Firm / Place
             <input id="nbClinic" placeholder="Optional">
@@ -329,6 +327,39 @@
           </label>
         </div>
         <button class="btn btn-primary" id="btnSaveSettings">Save</button>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Companies &amp; Products</h2>
+        <div id="catCompaniesBox"></div>
+        <div class="grid grid-3" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+          <label class="field">New Company<input id="newCompName" placeholder="Company name"></label>
+          <label class="field">Phone<input id="newCompPhone" placeholder="Optional"></label>
+          <label class="field">Address<input id="newCompAddr" placeholder="Optional"></label>
+          <div class="span-full" style="display:flex;justify-content:flex-end"><button class="btn btn-primary btn-sm" id="btnAddCompany">+ Add Company</button></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Stockists</h2>
+        <div id="catStockistsBox"></div>
+        <div class="grid grid-3" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+          <label class="field">New Stockist<input id="newStkName" placeholder="Stockist name"></label>
+          <label class="field">Phone<input id="newStkPhone" placeholder="Optional"></label>
+          <label class="field">Address<input id="newStkAddr" placeholder="Optional"></label>
+          <div class="span-full" style="display:flex;justify-content:flex-end"><button class="btn btn-primary btn-sm" id="btnAddStockist">+ Add Stockist</button></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Parties</h2>
+        <div id="catPartiesBox"></div>
+        <div class="grid grid-3" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+          <label class="field">New Party<input id="newPtyName" placeholder="Party name"></label>
+          <label class="field">Clinic / Firm / Place<input id="newPtyClinic" placeholder="Optional"></label>
+          <label class="field">Party WhatsApp<input id="newPtyPhone" placeholder="Optional"></label>
+          <div class="span-full" style="display:flex;justify-content:flex-end"><button class="btn btn-primary btn-sm" id="btnAddParty">+ Add Party</button></div>
+        </div>
       </div>
 
       <div class="card">
@@ -469,6 +500,6 @@
     </div>
   </div>
   <div class="toast" id="toast"></div>
-  <script src="/static/app.js?v=14"></script>
+  <script src="/static/app.js?v=15"></script>
 </body>
 </html>

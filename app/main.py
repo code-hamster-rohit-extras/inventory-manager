@@ -14,12 +14,12 @@ from typing import Any
 from urllib.parse import parse_qsl, unquote, urlencode
 
 import requests as _requests
-from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .ai_extractor import extract_bill_from_images
+from .ai_extractor import extract_bill_from_inputs
 from .auth import (
     SESSION_COOKIE,
     SESSION_MAX_AGE,
@@ -353,6 +353,31 @@ class SharingSettingsIn(BaseModel):
     business_name: str = ""
 
 
+class CatalogCompanyIn(BaseModel):
+    name: str
+    phone: str = ""
+    address: str = ""
+
+
+class CatalogProductIn(BaseModel):
+    name: str
+    company_id: int | None = None
+    hsn_code: str = ""
+    pack_size: str = ""
+
+
+class CatalogStockistIn(BaseModel):
+    name: str
+    phone: str = ""
+    address: str = ""
+
+
+class CatalogPartyIn(BaseModel):
+    name: str
+    clinic_name: str = ""
+    phone: str = ""
+
+
 # ---------- Staging Helpers (per-tenant isolated!) ----------
 
 def _safe_filename(name: str) -> str:
@@ -392,10 +417,11 @@ def _promote_staged_images(
                 continue
         target_dir.mkdir(parents=True, exist_ok=True)
         ext = Path(safe_tok).suffix.lower() or ".jpg"
-        clean_name = f"photo_{idx}{ext}"
+        prefix = "doc" if ext == ".pdf" else ("note" if ext in (".txt", ".csv", ".tsv") else "photo")
+        clean_name = f"{prefix}_{idx}{ext}"
         dest = target_dir / clean_name
         src.replace(dest)
-        ctype = mimetypes.guess_type(dest.name)[0] or "image/jpeg"
+        ctype = mimetypes.guess_type(dest.name)[0] or ("application/pdf" if ext == ".pdf" else "application/octet-stream")
         promoted.append(
             {
                 "original_filename": safe_tok.split("_", 1)[-1] if "_" in safe_tok else clean_name,
@@ -643,6 +669,108 @@ def api_update_settings(request: Request, payload: SettingsUpdateIn) -> dict[str
     return _current_store(request).update_settings(updates)
 
 
+# ---------- Master Catalog CRUD ----------
+
+@app.post("/api/catalog/companies")
+def api_create_company(request: Request, payload: CatalogCompanyIn) -> dict[str, Any]:
+    try:
+        return _current_store(request).save_company(payload.name, payload.phone, payload.address)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.put("/api/catalog/companies/{company_id}")
+def api_update_company(request: Request, company_id: int, payload: CatalogCompanyIn) -> dict[str, Any]:
+    try:
+        return _current_store(request).save_company(payload.name, payload.phone, payload.address, company_id=company_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/catalog/companies/{company_id}")
+def api_delete_company(request: Request, company_id: int) -> dict[str, Any]:
+    try:
+        _current_store(request).delete_company(company_id)
+        return {"ok": True}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/catalog/products")
+def api_create_product(request: Request, payload: CatalogProductIn) -> dict[str, Any]:
+    try:
+        return _current_store(request).save_product(payload.name, payload.company_id, payload.hsn_code, payload.pack_size)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.put("/api/catalog/products/{product_id}")
+def api_update_product(request: Request, product_id: int, payload: CatalogProductIn) -> dict[str, Any]:
+    try:
+        return _current_store(request).save_product(payload.name, payload.company_id, payload.hsn_code, payload.pack_size, product_id=product_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/catalog/products/{product_id}")
+def api_delete_product(request: Request, product_id: int) -> dict[str, Any]:
+    try:
+        _current_store(request).delete_product(product_id)
+        return {"ok": True}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/catalog/stockists")
+def api_create_stockist(request: Request, payload: CatalogStockistIn) -> dict[str, Any]:
+    try:
+        return _current_store(request).save_stockist(payload.name, payload.phone, payload.address)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.put("/api/catalog/stockists/{stockist_id}")
+def api_update_stockist(request: Request, stockist_id: int, payload: CatalogStockistIn) -> dict[str, Any]:
+    try:
+        return _current_store(request).save_stockist(payload.name, payload.phone, payload.address, stockist_id=stockist_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/catalog/stockists/{stockist_id}")
+def api_delete_stockist(request: Request, stockist_id: int) -> dict[str, Any]:
+    try:
+        _current_store(request).delete_stockist(stockist_id)
+        return {"ok": True}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/catalog/parties")
+def api_create_party(request: Request, payload: CatalogPartyIn) -> dict[str, Any]:
+    try:
+        return _current_store(request).save_party(payload.name, payload.clinic_name, payload.phone)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.put("/api/catalog/parties/{party_id}")
+def api_update_party(request: Request, party_id: int, payload: CatalogPartyIn) -> dict[str, Any]:
+    try:
+        return _current_store(request).save_party(payload.name, payload.clinic_name, payload.phone, party_id=party_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/catalog/parties/{party_id}")
+def api_delete_party(request: Request, party_id: int) -> dict[str, Any]:
+    try:
+        _current_store(request).delete_party(party_id)
+        return {"ok": True}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 # ---------- Per-Tenant Staging & Archived Photos ----------
 
 @app.get("/api/staging/{token}")
@@ -676,28 +804,60 @@ def serve_uploaded_image(request: Request, rel_path: str) -> FileResponse:
 # ---------- Flow A: Company -> Stockist Intake ----------
 
 @app.post("/api/intake/extract")
-async def intake_extract(request: Request, files: list[UploadFile] = File(...)) -> dict[str, Any]:
+async def intake_extract(
+    request: Request,
+    files: list[UploadFile] = File(default=[]),
+    text: str = Form(default=""),
+) -> dict[str, Any]:
     st = _current_store(request)
-    if not files:
-        raise HTTPException(status_code=400, detail="Please upload at least one image.")
     raw_items: list[tuple[bytes, str, str]] = []
-    raw_bytes_list: list[bytes] = []
-    for f in files:
+    raw_images: list[bytes] = []
+    raw_pdfs: list[bytes] = []
+    text_notes: list[str] = []
+
+    if text and text.strip():
+        note_bytes = text.strip().encode("utf-8")
+        text_notes.append(text.strip())
+        raw_items.append((note_bytes, "pasted_note.txt", "text/plain"))
+
+    for f in files or []:
         data = await f.read()
         if not data:
             continue
-        raw_items.append((data, f.filename or "photo.jpg", f.content_type or "image/jpeg"))
-        raw_bytes_list.append(data)
-    if not raw_bytes_list:
-        raise HTTPException(status_code=400, detail="Uploaded files were empty.")
+        fname = f.filename or "upload"
+        ext = Path(fname).suffix.lower()
+        ctype = (f.content_type or mimetypes.guess_type(fname)[0] or "").lower()
+        if ctype == "application/pdf" or ext == ".pdf":
+            if not data[:5].startswith(b"%PDF-"):
+                raise HTTPException(status_code=400, detail=f"Invalid PDF file: {fname}")
+            raw_pdfs.append(data)
+            raw_items.append((data, fname, "application/pdf"))
+        elif ctype.startswith("text/") or ext in (".txt", ".csv", ".tsv", ".log"):
+            try:
+                decoded = data.decode("utf-8")
+            except UnicodeDecodeError:
+                decoded = data.decode("latin-1", errors="replace")
+            if decoded.strip():
+                text_notes.append(f"[File: {fname}]\n{decoded.strip()}")
+            raw_items.append((data, fname, ctype or "text/plain"))
+        elif ctype.startswith("image/") or ext in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif"):
+            raw_images.append(data)
+            raw_items.append((data, fname, ctype or "image/jpeg"))
+        else:
+            raise HTTPException(status_code=400, detail=f"Unsupported file type: {fname}. Use images, PDF, TXT, or CSV.")
+
+    if not raw_images and not raw_pdfs and not text_notes:
+        raise HTTPException(status_code=400, detail="Add at least one photo, PDF, text file, or note.")
 
     if st.write_through and st.drive is not None:
         st.drive.ensure_folder_path(st._rpath(DRIVE_STAGING_DIR))
     with ThreadPoolExecutor(max_workers=4) as pool:
-        ocr_fut = pool.submit(extract_bill_from_images, raw_bytes_list, st)
+        ocr_fut = pool.submit(extract_bill_from_inputs, raw_images, raw_pdfs, text_notes, st)
         stage_futs = [pool.submit(_stage_file, st, d, n, ct) for d, n, ct in raw_items]
         try:
             extracted = ocr_fut.result()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc))
         staged = [fut.result() for fut in stage_futs]

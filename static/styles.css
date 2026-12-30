@@ -829,6 +829,60 @@ td.num, th.num { text-align: right; }
 }
 
 .inline-add { display: flex; gap: 8px; }
+.manual-hero { width: 100%; min-height: 50px; font-size: 15px; margin-bottom: 14px; }
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  max-width: 240px;
+}
+.file-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-chip button {
+  border: none;
+  background: none;
+  color: var(--red);
+  cursor: pointer;
+  font-weight: 800;
+  font-size: 14px;
+  padding: 0 2px;
+}
+.combo-input { margin-top: 6px; }
+.cat-group {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin-bottom: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.cat-group-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: var(--surface-alt);
+  border-bottom: 1px solid var(--border);
+}
+.cat-group-body { padding: 10px 12px; }
+.cat-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 0;
+  border-bottom: 1px dashed #e2e8f0;
+  font-size: 13px;
+}
+.cat-item:last-child { border-bottom: none; }
 .bottom-nav { display: none; }
 
 /* Mobile: 1 line per input, vertical stacked blocks, zero horizontal scroll */

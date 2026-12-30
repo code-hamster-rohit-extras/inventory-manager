@@ -21,6 +21,107 @@
     return Number.isInteger(n) ? String(n) : n.toFixed(2);
   };
   const todayISO = () => new Date().toISOString().slice(0, 10);
+  const NEW_OPT = "__NEW__";
+  const normName = (s) => String(s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+
+  function populateCombo(sel, inp, names, currentVal, emptyLabel, newLabel) {
+    const cleanCur = String(currentVal || "").trim();
+    const curNorm = normName(cleanCur);
+    const match = names.find((n) => normName(n) === curNorm && curNorm);
+    sel.innerHTML =
+      `<option value="">${esc(emptyLabel)}</option>` +
+      names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("") +
+      `<option value="${NEW_OPT}">${esc(newLabel)}</option>`;
+    if (match) {
+      sel.value = match;
+      inp.style.display = "none";
+      inp.value = "";
+    } else if (cleanCur) {
+      sel.value = NEW_OPT;
+      inp.style.display = "block";
+      inp.value = cleanCur;
+    } else {
+      sel.value = "";
+      inp.style.display = "none";
+      inp.value = "";
+    }
+  }
+
+  function wireCombo(sel, inp, onChange = null) {
+    sel.addEventListener("change", () => {
+      if (sel.value === NEW_OPT) {
+        inp.style.display = "block";
+        inp.focus();
+      } else {
+        inp.style.display = "none";
+        inp.value = "";
+      }
+      if (onChange) onChange(sel.value);
+    });
+  }
+
+  function readCombo(sel, inp) {
+    if (!sel) return "";
+    if (sel.value === NEW_OPT) return (inp?.value || "").trim();
+    return (sel.value || "").trim();
+  }
+
+  function populateProductCombo(sel, inp, currentVal, companyName = "") {
+    const cleanCur = String(currentVal || "").trim();
+    const curNorm = normName(cleanCur);
+    const compNorm = normName(companyName);
+    const prods = state.meta.products || [];
+    const compMatch = compNorm ? (state.meta.companies || []).find((c) => normName(c.name) === compNorm) : null;
+    const cid = compMatch ? Number(compMatch.company_id) : null;
+
+    const mine = [];
+    const others = [];
+    prods.forEach((p) => {
+      const belongs = (cid && Number(p.company_id) === cid) || (compNorm && normName(p.manufacturer) === compNorm);
+      (belongs ? mine : others).push(p);
+    });
+    const optHtml = (arr) => arr.map((p) => `<option value="${esc(p.canonical_name)}">${esc(p.canonical_name)}</option>`).join("");
+    let html = `<option value="">Select product...</option>`;
+    if (mine.length) html += `<optgroup label="${esc(companyName || "Company")}">${optHtml(mine)}</optgroup>`;
+    if (others.length) html += `<optgroup label="${mine.length ? "Other Products" : "Products"}">${optHtml(others)}</optgroup>`;
+    html += `<option value="${NEW_OPT}">+ New product...</option>`;
+    sel.innerHTML = html;
+
+    const match = prods.find((p) => normName(p.canonical_name) === curNorm && curNorm);
+    if (match) {
+      sel.value = match.canonical_name;
+      inp.style.display = "none";
+      inp.value = "";
+    } else if (cleanCur) {
+      sel.value = NEW_OPT;
+      inp.style.display = "block";
+      inp.value = cleanCur;
+    } else {
+      sel.value = "";
+      inp.style.display = "none";
+      inp.value = "";
+    }
+  }
+
+  function isImageMimeOrName(mime, name) {
+    const m = String(mime || "").toLowerCase();
+    const n = String(name || "").toLowerCase();
+    return m.startsWith("image/") || /\.(jpg|jpeg|png|webp|gif|bmp|heic|heif)$/.test(n);
+  }
+
+  function renderAttachmentsHtml(items, urlFn) {
+    if (!items || !items.length) return "";
+    const parts = items.map((im) => {
+      const url = urlFn(im);
+      const name = im.original_filename || im.stored_rel_path || "file";
+      if (isImageMimeOrName(im.content_type, im.stored_rel_path || name)) {
+        return `<img src="${esc(url)}" alt="${esc(name)}" style="width:110px;height:110px;object-fit:cover;border-radius:10px;border:1px solid #cbd5e1;cursor:zoom-in" onclick="window.__lightbox(this.src)">`;
+      }
+      const isPdf = String(im.content_type || "").includes("pdf") || name.toLowerCase().endsWith(".pdf");
+      return `<a class="file-chip" href="${esc(url)}" target="_blank" rel="noopener" style="text-decoration:none">${isPdf ? "PDF" : "TXT"}: <span>${esc(name)}</span></a>`;
+    });
+    return `<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px">${parts.join("")}</div>`;
+  }
 
   function calcLine(qty, ptr, bonusPct, discPct, gstPct) {
     const gross = qty * ptr;
@@ -147,28 +248,6 @@
   document.querySelectorAll("[data-tab]").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
   document.querySelectorAll("[data-jump]").forEach((card) => card.addEventListener("click", () => switchTab(card.dataset.jump)));
 
-  function updateStepper(stage) {
-    const s1 = $("step1"), s2 = $("step2"), s3 = $("step3");
-    if (!s1 || !s2 || !s3) return;
-    [s1, s2, s3].forEach((el) => el.classList.remove("active", "done"));
-    if (stage === 1) s1.classList.add("active");
-    else if (stage === 2) { s1.classList.add("done"); s2.classList.add("active"); }
-    else if (stage === 3) { s1.classList.add("done"); s2.classList.add("done"); s3.classList.add("active"); }
-  }
-
-  async function loadHomeKpis() {
-    try {
-      const h = await api("/api/health");
-      if (h.needs_reauth) { $("lockOverlay").classList.add("open"); return; }
-      const st = h.stats || {};
-      $("kpiProducts").textContent = st.active_products ?? 0;
-      $("kpiBills").textContent = st.sales_count ?? 0;
-      $("kpiBilled").textContent = money(st.total_billed || 0);
-      $("kpiDue").textContent = money(st.total_due || 0);
-      if (h.storage) renderSyncPill(h.storage);
-    } catch { /* ignore */ }
-  }
-
   async function loadMeta() {
     state.meta = await api("/api/meta");
     const fillDl = (id, arr, key = "name") => {
@@ -205,33 +284,57 @@
       (state.meta.parties || []).map((p) => `<option value="${p.party_id}">${esc(p.name)}</option>`).join("");
     $("regParty").value = curRegPty;
 
+    const curNbParty = readCombo($("nbPartySel"), $("nbParty"));
+    populateCombo(
+      $("nbPartySel"), $("nbParty"),
+      (state.meta.parties || []).map((p) => p.name),
+      curNbParty, "Select party...", "+ New party..."
+    );
+
     const s = state.meta.settings || {};
     $("setBizName").value = s.business_name || "";
     $("setBizPhone").value = s.business_phone || "";
     $("setBizAddr").value = s.business_address || "";
     $("setFooter").value = s.payment_footer || "";
+    if ($("catCompaniesBox")) renderCatalog();
   }
 
   // ---------- Intake ----------
+  function refreshExtractButton() {
+    const hasFiles = state.selectedFiles.length > 0;
+    const hasText = ($("intakeText")?.value || "").trim().length > 0;
+    $("btnExtractAI").disabled = !(hasFiles || hasText);
+    $("btnClearPhotos").style.display = (hasFiles || hasText) ? "inline-flex" : "none";
+  }
+
   function renderSelectedThumbs() {
     const box = $("selectedThumbs");
     box.innerHTML = "";
     state.selectedFiles.forEach((file, idx) => {
-      const url = URL.createObjectURL(file);
-      const div = document.createElement("div");
-      div.className = "thumb-item";
-      div.innerHTML = `<img src="${url}" alt="photo"><button type="button" title="Remove">&times;</button>`;
-      div.querySelector("img").addEventListener("click", () => showLightbox(url));
-      div.querySelector("button").addEventListener("click", () => {
-        state.selectedFiles.splice(idx, 1);
-        renderSelectedThumbs();
-      });
-      box.appendChild(div);
+      if (isImageMimeOrName(file.type, file.name)) {
+        const url = URL.createObjectURL(file);
+        const div = document.createElement("div");
+        div.className = "thumb-item";
+        div.innerHTML = `<img src="${url}" alt="photo"><button type="button" title="Remove">&times;</button>`;
+        div.querySelector("img").addEventListener("click", () => showLightbox(url));
+        div.querySelector("button").addEventListener("click", () => {
+          state.selectedFiles.splice(idx, 1);
+          renderSelectedThumbs();
+        });
+        box.appendChild(div);
+      } else {
+        const isPdf = (file.type || "").includes("pdf") || file.name.toLowerCase().endsWith(".pdf");
+        const chip = document.createElement("div");
+        chip.className = "file-chip";
+        chip.innerHTML = `<strong>${isPdf ? "PDF" : "TXT"}</strong><span>${esc(file.name)}</span><button type="button" title="Remove">&times;</button>`;
+        chip.querySelector("button").addEventListener("click", () => {
+          state.selectedFiles.splice(idx, 1);
+          renderSelectedThumbs();
+        });
+        box.appendChild(chip);
+      }
     });
-    const has = state.selectedFiles.length > 0;
-    $("btnExtractAI").disabled = !has;
-    $("btnClearPhotos").style.display = has ? "inline-flex" : "none";
-    updateStepper($("reviewCard").style.display === "block" ? 3 : (has ? 2 : 1));
+    refreshExtractButton();
   }
 
   const dropZone = $("uploadDropZone");
@@ -243,19 +346,27 @@
 
   function addFiles(fileList) {
     for (const f of fileList) {
-      if (f.type.startsWith("image/")) state.selectedFiles.push(f);
+      const ok =
+        isImageMimeOrName(f.type, f.name) ||
+        f.type === "application/pdf" || /\.pdf$/i.test(f.name) ||
+        f.type.startsWith("text/") || /\.(txt|csv|tsv|log)$/i.test(f.name);
+      if (ok) state.selectedFiles.push(f);
+      else toast(`Unsupported file: ${f.name}`, true);
     }
     renderSelectedThumbs();
   }
   $("cameraInput").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
   $("galleryInput").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
+  $("intakeText").addEventListener("input", refreshExtractButton);
   $("btnClearPhotos").addEventListener("click", () => {
     state.selectedFiles = [];
+    $("intakeText").value = "";
     renderSelectedThumbs();
     $("extractStatus").textContent = "";
   });
 
   function compressImage(file, maxDim = 1600, quality = 0.84) {
+    if (!isImageMimeOrName(file.type, file.name)) return Promise.resolve(file);
     return new Promise((resolve) => {
       const img = new Image();
       const objUrl = URL.createObjectURL(file);
@@ -287,27 +398,29 @@
   }
 
   $("btnExtractAI").addEventListener("click", async () => {
-    if (!state.selectedFiles.length) return;
+    const rawText = $("intakeText").value.trim();
+    if (!state.selectedFiles.length && !rawText) return;
     const btn = $("btnExtractAI");
     btn.disabled = true;
     const orig = btn.innerHTML;
     btn.innerHTML = `<span class="spinner"></span> Extracting...`;
-    $("extractStatus").textContent = `Reading ${state.selectedFiles.length} photo(s)...`;
+    $("extractStatus").textContent = "Processing inputs...";
     try {
       const fd = new FormData();
-      const compressed = await Promise.all(state.selectedFiles.map((f) => compressImage(f)));
-      compressed.forEach((f) => fd.append("files", f));
+      const prepared = await Promise.all(state.selectedFiles.map((f) => compressImage(f)));
+      prepared.forEach((f) => fd.append("files", f));
+      if (rawText) fd.append("text", rawText);
       const res = await api("/api/intake/extract", { method: "POST", body: fd });
       state.stagedImages = res.staged_images || [];
       state.reviewMode = "AI";
       openReviewForm(res.extracted, res.staged_images, res.duplicates || []);
-      $("extractStatus").textContent = `Done (${res.extracted.ai_model}). Check items below.`;
+      $("extractStatus").textContent = `Done (${res.extracted.ai_model}). Review below.`;
       toast("Ready to review");
     } catch (err) {
       $("extractStatus").textContent = "Error: " + err.message;
       toast(err.message, true);
     } finally {
-      btn.disabled = state.selectedFiles.length === 0;
+      refreshExtractButton();
       btn.innerHTML = orig;
     }
   });
@@ -324,7 +437,24 @@
 
   $("btnCloseReview").addEventListener("click", () => {
     $("reviewCard").style.display = "none";
-    updateStepper(state.selectedFiles.length > 0 ? 2 : 1);
+  });
+
+  wireCombo($("rvCompanySel"), $("rvCompany"), () => {
+    const comp = readCombo($("rvCompanySel"), $("rvCompany"));
+    document.querySelectorAll("#reviewItemsList .item-card").forEach((card) => {
+      const sel = card.querySelector(".r-name-sel");
+      const inp = card.querySelector(".r-name");
+      populateProductCombo(sel, inp, readCombo(sel, inp), comp);
+    });
+  });
+  wireCombo($("rvStockistSel"), $("rvStockist"));
+  wireCombo($("nbPartySel"), $("nbParty"), (val) => {
+    if (!val || val === NEW_OPT) return;
+    const match = (state.meta.parties || []).find((p) => normName(p.name) === normName(val));
+    if (match) {
+      $("nbClinic").value = match.clinic_name || "";
+      $("nbPhone").value = match.phone || "";
+    }
   });
 
   function openReviewForm(data, stagedImages, duplicates) {
@@ -339,8 +469,7 @@
     if (stagedImages.length > 0) {
       $("reviewLayout").classList.add("split-review");
       imgCol.style.display = "block";
-      imgCol.innerHTML = stagedImages.map((img) => `<img src="${esc(img.preview_url)}" alt="photo">`).join("");
-      imgCol.querySelectorAll("img").forEach((el) => el.addEventListener("click", () => showLightbox(el.src)));
+      imgCol.innerHTML = renderAttachmentsHtml(stagedImages, (im) => im.preview_url);
     } else {
       $("reviewLayout").classList.remove("split-review");
       imgCol.style.display = "none";
@@ -354,8 +483,8 @@
     (data.review_flags || []).forEach((flag) => alerts.push(`<div class="banner banner-warn">${esc(flag)}</div>`));
     $("reviewAlerts").innerHTML = alerts.join("");
 
-    $("rvCompany").value = data.company_name || "";
-    $("rvStockist").value = data.stockist_name || "";
+    populateCombo($("rvCompanySel"), $("rvCompany"), (state.meta.companies || []).map((c) => c.name), data.company_name || "", "Select company...", "+ New company...");
+    populateCombo($("rvStockistSel"), $("rvStockist"), (state.meta.stockists || []).map((s) => s.name), data.stockist_name || "", "Select stockist...", "+ New stockist...");
     $("rvBillNo").value = data.bill_no || "";
     $("rvBillDate").value = data.bill_date || todayISO();
     $("rvDocType").value = data.document_type || (state.reviewMode === "MANUAL" ? "manual" : "mixed");
@@ -370,7 +499,6 @@
     (data.items && data.items.length ? data.items : [{}]).forEach((item) => addReviewItemCard(item));
 
     $("reviewCard").style.display = "block";
-    updateStepper(3);
     $("reviewCard").scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
@@ -401,7 +529,8 @@
       ${warns ? `<div class="small" style="color:var(--amber);margin-bottom:8px">${esc(warns)}</div>` : ""}
       <div class="item-card-grid">
         <label class="field span-full">Product *
-          <input class="r-name" list="dlProducts" value="${esc(item.product_name || "")}" placeholder="Product name">
+          <select class="r-name-sel"></select>
+          <input class="r-name combo-input" placeholder="New product name" style="display:none">
         </label>
         <label class="field">Batch
           <input class="r-batch" value="${esc(item.batch_no || "")}" placeholder="Batch">
@@ -410,31 +539,44 @@
           <input class="r-exp" value="${esc(item.expiry_date || "")}" placeholder="MM/YYYY">
         </label>
         <label class="field">Qty *
-          <input class="r-qty" type="number" step="0.01" value="${esc(item.qty ?? 1)}">
+          <input class="r-qty" type="number" step="0.01" min="0" value="${esc(item.qty ?? 1)}">
         </label>
         <label class="field">Free
-          <input class="r-free" type="number" step="0.01" value="${esc(item.free_qty ?? 0)}">
+          <input class="r-free" type="number" step="0.01" min="0" value="${esc(item.free_qty ?? 0)}">
         </label>
         <label class="field">Buy Rate
-          <input class="r-buy" type="number" step="0.01" value="${esc(item.purchase_rate ?? 0)}">
+          <input class="r-buy" type="number" step="0.01" min="0" value="${esc(item.purchase_rate ?? 0)}">
         </label>
         <label class="field">MRP
-          <input class="r-mrp" type="number" step="0.01" value="${esc(item.mrp ?? 0)}">
+          <input class="r-mrp" type="number" step="0.01" min="0" value="${esc(item.mrp ?? 0)}">
         </label>
         <label class="field">PTR
-          <input class="r-sale" type="number" step="0.01" value="${esc(item.sale_rate ?? (item.mrp || item.purchase_rate || 0))}">
+          <input class="r-sale" type="number" step="0.01" min="0" value="${esc(item.sale_rate ?? (item.mrp || item.purchase_rate || 0))}">
         </label>
         <label class="field">Disc %
-          <input class="r-disc" type="number" step="0.01" value="${esc(item.discount_pct ?? 0)}">
+          <input class="r-disc" type="number" step="0.01" min="0" max="100" value="${esc(item.discount_pct ?? 0)}">
         </label>
         <label class="field">GST %
-          <input class="r-gst" type="number" step="0.01" value="${esc(item.gst_pct ?? 0)}">
+          <input class="r-gst" type="number" step="0.01" min="0" max="100" value="${esc(item.gst_pct ?? 0)}">
         </label>
         <label class="field">Line Total
-          <input class="r-tot" type="number" step="0.01" value="${esc(item.line_total ?? 0)}">
+          <input class="r-tot" type="number" step="0.01" min="0" value="${esc(item.line_total ?? 0)}">
         </label>
       </div>
     `;
+    const prodSel = card.querySelector(".r-name-sel");
+    const prodInp = card.querySelector(".r-name");
+    populateProductCombo(prodSel, prodInp, item.product_name || "", readCombo($("rvCompanySel"), $("rvCompany")));
+    wireCombo(prodSel, prodInp, (val) => {
+      if (!val || val === NEW_OPT) return;
+      const pm = (state.meta.products || []).find((p) => normName(p.canonical_name) === normName(val));
+      if (pm) {
+        if (!card.dataset.hsn) card.dataset.hsn = pm.hsn_code || "";
+        if (!card.dataset.pack) card.dataset.pack = pm.pack_size || "";
+        if (!card.dataset.mfg) card.dataset.mfg = pm.manufacturer || "";
+      }
+    });
+
     const recalc = () => {
       const q = Number(card.querySelector(".r-qty").value || 0);
       const r = Number(card.querySelector(".r-buy").value || 0);
@@ -450,14 +592,15 @@
   $("btnAddReviewRow").addEventListener("click", () => addReviewItemCard({ qty: 1 }));
 
   $("btnCommitIntake").addEventListener("click", async () => {
-    const stockist = $("rvStockist").value.trim();
-    if (!stockist) return toast("Enter stockist name.", true);
+    const stockist = readCombo($("rvStockistSel"), $("rvStockist"));
+    if (!stockist) return toast("Select or enter a stockist.", true);
+    const company = readCombo($("rvCompanySel"), $("rvCompany"));
     const items = [];
     document.querySelectorAll("#reviewItemsList .item-card").forEach((card) => {
-      const name = card.querySelector(".r-name").value.trim();
+      const name = readCombo(card.querySelector(".r-name-sel"), card.querySelector(".r-name"));
       if (!name) return;
       items.push({
-        product_name: name, manufacturer: card.dataset.mfg || "", hsn_code: card.dataset.hsn || "", pack_size: card.dataset.pack || "",
+        product_name: name, manufacturer: card.dataset.mfg || company || "", hsn_code: card.dataset.hsn || "", pack_size: card.dataset.pack || "",
         batch_no: card.querySelector(".r-batch").value.trim(),
         expiry_date: card.querySelector(".r-exp").value.trim(),
         qty: Number(card.querySelector(".r-qty").value || 0),
@@ -480,7 +623,7 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          company_name: $("rvCompany").value.trim(),
+          company_name: company,
           stockist_name: stockist,
           bill_no: $("rvBillNo").value.trim(),
           bill_date: $("rvBillDate").value || todayISO(),
@@ -500,9 +643,9 @@
       $("reviewCard").style.display = "none";
       state.selectedFiles = [];
       state.stagedImages = [];
+      $("intakeText").value = "";
       renderSelectedThumbs();
       $("extractStatus").textContent = "";
-      updateStepper(1);
       await Promise.all([loadMeta(), loadIntakeHistory(), loadHomeKpis()]);
     } catch (err) {
       toast(err.message, true);
@@ -544,7 +687,7 @@
   async function openDocModal(docId) {
     const d = await api(`/api/intake/documents/${docId}`);
     const extraChips = Object.entries(d.extra_fields || {}).map(([k, v]) => `<span class="kv-chip"><b>${esc(k)}:</b> ${esc(v)}</span>`).join("");
-    const imgs = (d.images || []).map((im) => `<img src="/api/uploads/${esc(im.stored_rel_path)}" style="width:110px;height:110px;object-fit:cover;border-radius:10px;border:1px solid #cbd5e1;cursor:zoom-in" onclick="window.__lightbox(this.src)">`).join("");
+    const imgs = renderAttachmentsHtml(d.images || [], (im) => `/api/uploads/${im.stored_rel_path}`);
     const rows = (d.items || []).map((it) => `<tr>
       <td data-label="Product">${esc(it.product_name_raw)}</td>
       <td data-label="Batch" class="mono">${esc(it.batch_no || "-")}</td>
@@ -561,7 +704,7 @@
         <div class="rc-kv"><small>Date</small><span>${esc(d.bill_date || "-")}</span></div>
       </div>
       ${extraChips ? `<div class="kv-list" style="margin-bottom:10px">${extraChips}</div>` : ""}
-      ${imgs ? `<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px">${imgs}</div>` : ""}
+      ${imgs}
       <table class="m-tbl">
         <thead><tr><th>Product</th><th>Batch</th><th>Expiry</th><th class="num">Qty</th><th class="num">Buy</th><th class="num">MRP</th><th class="num">Total</th></tr></thead>
         <tbody>${rows}</tbody>
@@ -663,7 +806,7 @@
   async function openTraceModal(lotId) {
     const t = await api(`/api/lots/${lotId}/trace`);
     const { lot, origin_document: doc, forward_sales: sales, movements } = t;
-    const imgs = (doc.images || []).map((im) => `<img src="/api/uploads/${esc(im.stored_rel_path)}" style="width:110px;height:110px;object-fit:cover;border-radius:10px;border:1px solid #cbd5e1;cursor:zoom-in" onclick="window.__lightbox(this.src)">`).join("");
+    const imgs = renderAttachmentsHtml(doc.images || [], (im) => `/api/uploads/${im.stored_rel_path}`);
     const extras = Object.entries({ ...(doc.extra_fields || {}), ...(lot.extra_fields || {}) })
       .map(([k, v]) => `<span class="kv-chip"><b>${esc(k)}:</b> ${esc(v)}</span>`).join("");
 
@@ -715,9 +858,18 @@
   function openEditLotModal(lot, productName) {
     openModal(`Edit Stock — ${productName}`, `
       <div class="grid grid-2">
-        <label class="field span-full">Product *<input id="elProd" list="dlProducts" value="${esc(productName)}"></label>
-        <label class="field">Stockist *<input id="elStk" list="dlStockists" value="${esc(lot.stockist_name || "")}"></label>
-        <label class="field">Company<input id="elComp" list="dlCompanies" value="${esc(lot.company_name || "")}"></label>
+        <label class="field span-full">Product *
+          <select id="elProdSel"></select>
+          <input id="elProd" class="combo-input" placeholder="New product name" style="display:none">
+        </label>
+        <label class="field">Stockist *
+          <select id="elStkSel"></select>
+          <input id="elStk" class="combo-input" placeholder="New stockist name" style="display:none">
+        </label>
+        <label class="field">Company
+          <select id="elCompSel"></select>
+          <input id="elComp" class="combo-input" placeholder="New company name" style="display:none">
+        </label>
         <label class="field">Batch<input id="elBatch" value="${esc(lot.batch_no || "")}"></label>
         <label class="field">Expiry<input id="elExp" value="${esc(lot.expiry_norm || lot.expiry_raw || "")}" placeholder="MM/YYYY"></label>
         <label class="field">Available Qty<input id="elQty" type="number" step="0.01" min="0" value="${esc(lot.available_qty)}"></label>
@@ -725,7 +877,7 @@
         <label class="field">MRP<input id="elMrp" type="number" step="0.01" min="0" value="${esc(lot.mrp)}"></label>
         <label class="field">PTR<input id="elPtr" type="number" step="0.01" min="0" value="${esc(lot.sale_rate)}"></label>
         <label class="field">Disc %<input id="elDisc" type="number" step="0.01" min="0" max="100" value="${esc(lot.discount_pct)}"></label>
-        <label class="field">GST %<input id="elGst" type="number" step="0.01" min="0" value="${esc(lot.gst_pct)}"></label>
+        <label class="field">GST %<input id="elGst" type="number" step="0.01" min="0" max="100" value="${esc(lot.gst_pct)}"></label>
         <label class="field">HSN<input id="elHsn" value="${esc(lot.hsn_code || "")}"></label>
         <label class="field">Pack<input id="elPack" value="${esc(lot.pack_size || "")}"></label>
         <label class="field span-full">Note<input id="elReason" placeholder="Optional"></label>
@@ -735,6 +887,13 @@
         <button class="btn btn-primary" id="btnElSave">Save</button>
       </div>
     `);
+    populateCombo($("elStkSel"), $("elStk"), (state.meta.stockists || []).map((s) => s.name), lot.stockist_name || "", "Select stockist...", "+ New stockist...");
+    populateCombo($("elCompSel"), $("elComp"), (state.meta.companies || []).map((c) => c.name), lot.company_name || "", "Select company...", "+ New company...");
+    populateProductCombo($("elProdSel"), $("elProd"), productName, lot.company_name || "");
+    wireCombo($("elStkSel"), $("elStk"));
+    wireCombo($("elCompSel"), $("elComp"), () => populateProductCombo($("elProdSel"), $("elProd"), readCombo($("elProdSel"), $("elProd")), readCombo($("elCompSel"), $("elComp"))));
+    wireCombo($("elProdSel"), $("elProd"));
+
     $("btnElCancel").addEventListener("click", closeModal);
     $("btnElSave").addEventListener("click", async () => {
       const btn = $("btnElSave");
@@ -744,9 +903,9 @@
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            product_name: $("elProd").value.trim(),
-            stockist_name: $("elStk").value.trim(),
-            company_name: $("elComp").value.trim(),
+            product_name: readCombo($("elProdSel"), $("elProd")),
+            stockist_name: readCombo($("elStkSel"), $("elStk")),
+            company_name: readCombo($("elCompSel"), $("elComp")),
             batch_no: $("elBatch").value.trim(),
             expiry_date: $("elExp").value.trim(),
             available_qty: Number($("elQty").value),
@@ -934,9 +1093,9 @@
 
   $("btnCreateBill").addEventListener("click", async () => {
     const stockistId = Number($("nbStockist").value || 0);
-    const partyName = $("nbParty").value.trim();
+    const partyName = readCombo($("nbPartySel"), $("nbParty"));
     if (!stockistId) return toast("Select a stockist.", true);
-    if (!partyName) return toast("Enter party name.", true);
+    if (!partyName) return toast("Select or enter party name.", true);
     const items = readBillItems("#nbItemsList");
     if (!items.length) return toast("Add at least one item.", true);
     const hasPaid = $("nbHasPaid").checked;
@@ -960,7 +1119,8 @@
         }),
       });
       toast(`Created ${bill.bill_number}`);
-      $("nbParty").value = ""; $("nbClinic").value = ""; $("nbPhone").value = "";
+      $("nbPartySel").value = ""; $("nbParty").value = ""; $("nbParty").style.display = "none";
+      $("nbClinic").value = ""; $("nbPhone").value = "";
       $("nbHasPaid").checked = false; toggleNewBillPaidFields(); $("nbNotes").value = "";
       await Promise.all([loadMeta(), loadStockistLots(stockistId), loadHomeKpis()]);
       openBillModal(bill);
@@ -1151,9 +1311,12 @@
 
     openModal(`Edit ${bill.bill_number}`, `
       <div class="grid grid-2" style="margin-bottom:12px">
-        <label class="field">Party<input id="edParty" list="dlParties" value="${esc(bill.party_name)}"></label>
-        <label class="field">Clinic / Firm<input id="edClinic" value="${esc(bill.party_clinic || "")}"></label>
-        <label class="field">Phone<input id="edPhone" value="${esc(bill.party_phone || "")}"></label>
+        <label class="field">Party
+          <select id="edPartySel"></select>
+          <input id="edParty" class="combo-input" placeholder="New party name" style="display:none">
+        </label>
+        <label class="field">Clinic / Firm / Place<input id="edClinic" value="${esc(bill.party_clinic || "")}"></label>
+        <label class="field">Party WhatsApp<input id="edPhone" value="${esc(bill.party_phone || "")}"></label>
         <label class="field">Date<input id="edDate" type="date" value="${esc(bill.bill_date)}"></label>
         <label class="field span-full">Notes<input id="edNotes" value="${esc(bill.notes || "")}"></label>
       </div>
@@ -1178,6 +1341,12 @@
       </div>
     `);
 
+    populateCombo($("edPartySel"), $("edParty"), (state.meta.parties || []).map((p) => p.name), bill.party_name || "", "Select party...", "+ New party...");
+    wireCombo($("edPartySel"), $("edParty"), (val) => {
+      if (!val || val === NEW_OPT) return;
+      const m = (state.meta.parties || []).find((p) => normName(p.name) === normName(val));
+      if (m) { $("edClinic").value = m.clinic_name || ""; $("edPhone").value = m.phone || ""; }
+    });
     const recalcEd = () => {
       const t = computeItemsTotals("#edItemsList");
       $("edSub").textContent = money(t.sub);
@@ -1199,7 +1368,7 @@
         const updated = await api(`/api/sales/${bill.bill_id}`, {
           method: "PUT", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            party_name: $("edParty").value.trim(),
+            party_name: readCombo($("edPartySel"), $("edParty")),
             party_clinic: $("edClinic").value.trim(),
             party_phone: $("edPhone").value.trim(),
             bill_date: $("edDate").value,
@@ -1436,6 +1605,305 @@
   }
   $("btnAnApply").addEventListener("click", loadAnalytics);
 
+  // ---------- Master Catalog (Settings) ----------
+  function renderCatalog() {
+    const comps = state.meta.companies || [];
+    const prods = state.meta.products || [];
+    const stks = state.meta.stockists || [];
+    const ptys = state.meta.parties || [];
+
+    const assignedIds = new Set();
+    const compCards = comps.map((c) => {
+      const cProds = prods.filter(
+        (p) => Number(p.company_id) === Number(c.company_id) || (!p.company_id && normName(p.manufacturer) === normName(c.name))
+      );
+      cProds.forEach((p) => assignedIds.add(p.product_id));
+      return `
+        <div class="cat-group">
+          <div class="cat-group-head">
+            <div>
+              <strong>${esc(c.name)}</strong>
+              ${(c.phone || c.address) ? `<div class="small muted">${esc([c.phone, c.address].filter(Boolean).join(" • "))}</div>` : ""}
+            </div>
+            <div class="toolbar-group">
+              <button class="btn btn-sm" data-edit-comp="${c.company_id}">Edit</button>
+              <button class="btn btn-sm btn-danger" data-del-comp="${c.company_id}">Del</button>
+            </div>
+          </div>
+          <div class="cat-group-body">
+            ${cProds.length ? cProds.map((p) => `
+              <div class="cat-item">
+                <div>
+                  <strong>${esc(p.canonical_name)}</strong>
+                  ${(p.pack_size || p.hsn_code) ? `<div class="small muted">${esc([p.pack_size, p.hsn_code ? "HSN " + p.hsn_code : ""].filter(Boolean).join(" • "))}</div>` : ""}
+                </div>
+                <div class="toolbar-group">
+                  <button class="btn btn-sm" data-edit-prod="${p.product_id}">Edit</button>
+                  <button class="btn btn-sm btn-danger" data-del-prod="${p.product_id}">Del</button>
+                </div>
+              </div>`).join("") : `<div class="small muted" style="margin-bottom:8px">No products yet.</div>`}
+            <div class="grid grid-3" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">
+              <input data-ap-name="${c.company_id}" placeholder="New product under ${esc(c.name)}">
+              <input data-ap-hsn="${c.company_id}" placeholder="HSN (optional)">
+              <div class="inline-add">
+                <input data-ap-pack="${c.company_id}" placeholder="Pack (optional)">
+                <button class="btn btn-sm btn-soft" data-add-prod="${c.company_id}">+ Add</button>
+              </div>
+            </div>
+          </div>
+        </div>`;
+    });
+
+    const unassigned = prods.filter((p) => !assignedIds.has(p.product_id));
+    if (unassigned.length) {
+      compCards.push(`
+        <div class="cat-group">
+          <div class="cat-group-head"><strong>Unassigned Products</strong></div>
+          <div class="cat-group-body">
+            ${unassigned.map((p) => `
+              <div class="cat-item">
+                <div><strong>${esc(p.canonical_name)}</strong></div>
+                <div class="toolbar-group">
+                  <button class="btn btn-sm" data-edit-prod="${p.product_id}">Edit</button>
+                  <button class="btn btn-sm btn-danger" data-del-prod="${p.product_id}">Del</button>
+                </div>
+              </div>`).join("")}
+          </div>
+        </div>`);
+    }
+    $("catCompaniesBox").innerHTML = compCards.join("") || `<div class="small muted">No companies yet.</div>`;
+
+    $("catStockistsBox").innerHTML = stks.length
+      ? stks.map((s) => `
+        <div class="cat-item">
+          <div>
+            <strong>${esc(s.name)}</strong>
+            ${(s.phone || s.address) ? `<div class="small muted">${esc([s.phone, s.address].filter(Boolean).join(" • "))}</div>` : ""}
+          </div>
+          <div class="toolbar-group">
+            <button class="btn btn-sm" data-edit-stk="${s.stockist_id}">Edit</button>
+            <button class="btn btn-sm btn-danger" data-del-stk="${s.stockist_id}">Del</button>
+          </div>
+        </div>`).join("")
+      : `<div class="small muted">No stockists yet.</div>`;
+
+    $("catPartiesBox").innerHTML = ptys.length
+      ? ptys.map((p) => `
+        <div class="cat-item">
+          <div>
+            <strong>${esc(p.name)}</strong>
+            ${(p.clinic_name || p.phone) ? `<div class="small muted">${esc([p.clinic_name, p.phone].filter(Boolean).join(" • "))}</div>` : ""}
+          </div>
+          <div class="toolbar-group">
+            <button class="btn btn-sm" data-edit-pty="${p.party_id}">Edit</button>
+            <button class="btn btn-sm btn-danger" data-del-pty="${p.party_id}">Del</button>
+          </div>
+        </div>`).join("")
+      : `<div class="small muted">No parties yet.</div>`;
+
+    // Wire Company actions
+    $("catCompaniesBox").querySelectorAll("[data-add-prod]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const cid = Number(btn.dataset.addProd);
+        const nameEl = $("catCompaniesBox").querySelector(`[data-ap-name="${cid}"]`);
+        const hsnEl = $("catCompaniesBox").querySelector(`[data-ap-hsn="${cid}"]`);
+        const packEl = $("catCompaniesBox").querySelector(`[data-ap-pack="${cid}"]`);
+        if (!nameEl.value.trim()) return toast("Enter product name.", true);
+        try {
+          await api("/api/catalog/products", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: nameEl.value.trim(), company_id: cid, hsn_code: hsnEl.value.trim(), pack_size: packEl.value.trim() }),
+          });
+          toast("Product added");
+          await loadMeta();
+        } catch (err) { toast(err.message, true); }
+      })
+    );
+    $("catCompaniesBox").querySelectorAll("[data-edit-comp]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const c = comps.find((x) => Number(x.company_id) === Number(btn.dataset.editComp));
+        if (!c) return;
+        openModal(`Edit Company`, `
+          <div class="grid grid-2">
+            <label class="field span-full">Name *<input id="ecName" value="${esc(c.name)}"></label>
+            <label class="field">Phone<input id="ecPhone" value="${esc(c.phone || "")}"></label>
+            <label class="field">Address<input id="ecAddr" value="${esc(c.address || "")}"></label>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+            <button class="btn" id="btnEcCancel">Cancel</button>
+            <button class="btn btn-primary" id="btnEcSave">Save</button>
+          </div>
+        `);
+        $("btnEcCancel").addEventListener("click", closeModal);
+        $("btnEcSave").addEventListener("click", async () => {
+          try {
+            await api(`/api/catalog/companies/${c.company_id}`, {
+              method: "PUT", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ name: $("ecName").value.trim(), phone: $("ecPhone").value.trim(), address: $("ecAddr").value.trim() }),
+            });
+            toast("Company updated"); closeModal(); await loadMeta();
+          } catch (err) { toast(err.message, true); }
+        });
+      })
+    );
+    $("catCompaniesBox").querySelectorAll("[data-del-comp]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        if (!confirm("Delete this company?")) return;
+        try { await api(`/api/catalog/companies/${btn.dataset.delComp}`, { method: "DELETE" }); toast("Deleted"); await loadMeta(); }
+        catch (err) { toast(err.message, true); }
+      })
+    );
+    $("catCompaniesBox").querySelectorAll("[data-edit-prod]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const p = prods.find((x) => Number(x.product_id) === Number(btn.dataset.editProd));
+        if (!p) return;
+        openModal(`Edit Product`, `
+          <div class="grid grid-2">
+            <label class="field span-full">Name *<input id="epName" value="${esc(p.canonical_name)}"></label>
+            <label class="field">Company<select id="epComp"><option value="">None</option>${comps.map((c) => `<option value="${c.company_id}" ${Number(c.company_id) === Number(p.company_id) ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label>
+            <label class="field">HSN<input id="epHsn" value="${esc(p.hsn_code || "")}"></label>
+            <label class="field">Pack<input id="epPack" value="${esc(p.pack_size || "")}"></label>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+            <button class="btn" id="btnEpCancel">Cancel</button>
+            <button class="btn btn-primary" id="btnEpSave">Save</button>
+          </div>
+        `);
+        $("btnEpCancel").addEventListener("click", closeModal);
+        $("btnEpSave").addEventListener("click", async () => {
+          try {
+            await api(`/api/catalog/products/${p.product_id}`, {
+              method: "PUT", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                name: $("epName").value.trim(),
+                company_id: $("epComp").value ? Number($("epComp").value) : null,
+                hsn_code: $("epHsn").value.trim(),
+                pack_size: $("epPack").value.trim(),
+              }),
+            });
+            toast("Product updated"); closeModal(); await loadMeta();
+          } catch (err) { toast(err.message, true); }
+        });
+      })
+    );
+    $("catCompaniesBox").querySelectorAll("[data-del-prod]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        if (!confirm("Delete this product?")) return;
+        try { await api(`/api/catalog/products/${btn.dataset.delProd}`, { method: "DELETE" }); toast("Deleted"); await loadMeta(); }
+        catch (err) { toast(err.message, true); }
+      })
+    );
+
+    // Wire Stockist actions
+    $("catStockistsBox").querySelectorAll("[data-edit-stk]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const s = stks.find((x) => Number(x.stockist_id) === Number(btn.dataset.editStk));
+        if (!s) return;
+        openModal(`Edit Stockist`, `
+          <div class="grid grid-2">
+            <label class="field span-full">Name *<input id="esName" value="${esc(s.name)}"></label>
+            <label class="field">Phone<input id="esPhone" value="${esc(s.phone || "")}"></label>
+            <label class="field">Address<input id="esAddr" value="${esc(s.address || "")}"></label>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+            <button class="btn" id="btnEsCancel">Cancel</button>
+            <button class="btn btn-primary" id="btnEsSave">Save</button>
+          </div>
+        `);
+        $("btnEsCancel").addEventListener("click", closeModal);
+        $("btnEsSave").addEventListener("click", async () => {
+          try {
+            await api(`/api/catalog/stockists/${s.stockist_id}`, {
+              method: "PUT", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ name: $("esName").value.trim(), phone: $("esPhone").value.trim(), address: $("esAddr").value.trim() }),
+            });
+            toast("Stockist updated"); closeModal(); await loadMeta();
+          } catch (err) { toast(err.message, true); }
+        });
+      })
+    );
+    $("catStockistsBox").querySelectorAll("[data-del-stk]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        if (!confirm("Delete this stockist?")) return;
+        try { await api(`/api/catalog/stockists/${btn.dataset.delStk}`, { method: "DELETE" }); toast("Deleted"); await loadMeta(); }
+        catch (err) { toast(err.message, true); }
+      })
+    );
+
+    // Wire Party actions
+    $("catPartiesBox").querySelectorAll("[data-edit-pty]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const p = ptys.find((x) => Number(x.party_id) === Number(btn.dataset.editPty));
+        if (!p) return;
+        openModal(`Edit Party`, `
+          <div class="grid grid-2">
+            <label class="field span-full">Name *<input id="etyName" value="${esc(p.name)}"></label>
+            <label class="field">Clinic / Firm / Place<input id="etyClinic" value="${esc(p.clinic_name || "")}"></label>
+            <label class="field">Party WhatsApp<input id="etyPhone" value="${esc(p.phone || "")}"></label>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+            <button class="btn" id="btnEtyCancel">Cancel</button>
+            <button class="btn btn-primary" id="btnEtySave">Save</button>
+          </div>
+        `);
+        $("btnEtyCancel").addEventListener("click", closeModal);
+        $("btnEtySave").addEventListener("click", async () => {
+          try {
+            await api(`/api/catalog/parties/${p.party_id}`, {
+              method: "PUT", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ name: $("etyName").value.trim(), clinic_name: $("etyClinic").value.trim(), phone: $("etyPhone").value.trim() }),
+            });
+            toast("Party updated"); closeModal(); await loadMeta();
+          } catch (err) { toast(err.message, true); }
+        });
+      })
+    );
+    $("catPartiesBox").querySelectorAll("[data-del-pty]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        if (!confirm("Delete this party?")) return;
+        try { await api(`/api/catalog/parties/${btn.dataset.delPty}`, { method: "DELETE" }); toast("Deleted"); await loadMeta(); }
+        catch (err) { toast(err.message, true); }
+      })
+    );
+  }
+
+  $("btnAddCompany").addEventListener("click", async () => {
+    const name = $("newCompName").value.trim();
+    if (!name) return toast("Enter company name.", true);
+    try {
+      await api("/api/catalog/companies", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, phone: $("newCompPhone").value.trim(), address: $("newCompAddr").value.trim() }),
+      });
+      $("newCompName").value = ""; $("newCompPhone").value = ""; $("newCompAddr").value = "";
+      toast("Company added"); await loadMeta();
+    } catch (err) { toast(err.message, true); }
+  });
+  $("btnAddStockist").addEventListener("click", async () => {
+    const name = $("newStkName").value.trim();
+    if (!name) return toast("Enter stockist name.", true);
+    try {
+      await api("/api/catalog/stockists", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, phone: $("newStkPhone").value.trim(), address: $("newStkAddr").value.trim() }),
+      });
+      $("newStkName").value = ""; $("newStkPhone").value = ""; $("newStkAddr").value = "";
+      toast("Stockist added"); await loadMeta();
+    } catch (err) { toast(err.message, true); }
+  });
+  $("btnAddParty").addEventListener("click", async () => {
+    const name = $("newPtyName").value.trim();
+    if (!name) return toast("Enter party name.", true);
+    try {
+      await api("/api/catalog/parties", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, clinic_name: $("newPtyClinic").value.trim(), phone: $("newPtyPhone").value.trim() }),
+      });
+      $("newPtyName").value = ""; $("newPtyClinic").value = ""; $("newPtyPhone").value = "";
+      toast("Party added"); await loadMeta();
+    } catch (err) { toast(err.message, true); }
+  });
+
   // ---------- Settings ----------
   $("btnSaveSettings").addEventListener("click", async () => {
     try {
@@ -1461,6 +1929,7 @@
   $("btnGoogleLogin")?.addEventListener("click", () => showLoader("Opening Google Sign-In...", true));
 
   async function loadSettingsAndHealth() {
+    await loadMeta();
     const h = await api("/api/health");
     if (h.needs_reauth) { $("lockOverlay").classList.add("open"); return; }
     const u = state.auth.user;
