@@ -51,7 +51,7 @@
     const isMut = method !== "GET" && method !== "HEAD";
     showLoader(isMut ? "Saving..." : "Loading...", isMut);
     try {
-      const resp = await fetch(url, opts);
+      const resp = await fetch(url, { ...opts, cache: "no-store" });
       if (!resp.ok) {
         let detail = `HTTP ${resp.status}`;
         try { detail = (await resp.json()).detail || detail; } catch { /* ignore */ }

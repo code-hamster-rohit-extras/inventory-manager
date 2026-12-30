@@ -63,7 +63,17 @@ sharing_registry = SharingRegistry(master_drive=tenant_manager.drive)
 OAUTH_STATE_COOKIE = "inv_oauth_state"
 
 
-def _resolve_store_for_session(sess: dict[str, Any], check_remote: bool = False) -> InventoryStore:
+def _parse_min_seq(request: Request) -> int:
+    raw = request.headers.get("x-min-seq", "").strip()
+    try:
+        return max(int(raw), 0)
+    except ValueError:
+        return 0
+
+
+def _resolve_store_for_session(
+    sess: dict[str, Any], check_remote: bool = False, min_seq: int = 0
+) -> InventoryStore:
     if sess.get("drive_mode") == "user_drive":
         rt = get_session_refresh_token(sess)
         if not rt or not GDRIVE_WEB_CLIENT_ID or not GDRIVE_WEB_CLIENT_SECRET:
@@ -76,8 +86,9 @@ def _resolve_store_for_session(sess: dict[str, Any], check_remote: bool = False)
             root_folder_name=GDRIVE_ROOT_FOLDER_NAME,
             check_remote=check_remote,
             business_name=sess.get("name", ""),
+            min_seq=min_seq,
         )
-    return tenant_manager.get_store(sess["tid"], check_remote=check_remote)
+    return tenant_manager.get_store(sess["tid"], check_remote=check_remote, min_seq=min_seq)
 
 
 def _google_redirect_uri(request: Request) -> str:
@@ -176,27 +187,43 @@ async def auth_and_tenant_guard(request: Request, call_next):
         or path.startswith("/static/")
     )
     if public:
-        return await call_next(request)
+        resp = await call_next(request)
+        if path.startswith("/api/"):
+            resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     sess = _get_session(request)
+    min_seq = _parse_min_seq(request)
     if sess is not None:
         request.state.session = sess
         # `/api/sharing/*` & `/api/shared/*` resolve stores explicitly (never force opening user's own Drive needlessly)
         if not path.startswith("/api/sharing/") and not path.startswith("/api/shared/"):
             try:
                 request.state.store = _resolve_store_for_session(
-                    sess, check_remote=(request.method == "GET" and path != "/api/sync/status")
+                    sess,
+                    check_remote=(request.method == "GET" and path != "/api/sync/status"),
+                    min_seq=min_seq,
                 )
             except HTTPException as exc:
                 return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
-        return await call_next(request)
+        resp = await call_next(request)
+        if path.startswith("/api/"):
+            resp.headers["Cache-Control"] = "no-store"
+            st = getattr(request.state, "store", None)
+            if st is not None:
+                resp.headers["X-Store-Seq"] = str(st.get_last_event_seq())
+        return resp
 
     if _auth_required():
         return JSONResponse({"detail": "Sign in required. Please log in first."}, status_code=401)
 
     request.state.session = {"uid": "local", "tid": "default", "uname": "owner", "email": "", "name": "Owner", "role": "OWNER", "drive_mode": "master_drive"}
-    request.state.store = tenant_manager.get_store("default")
-    return await call_next(request)
+    request.state.store = tenant_manager.get_store("default", min_seq=min_seq)
+    resp = await call_next(request)
+    if path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store"
+        resp.headers["X-Store-Seq"] = str(request.state.store.get_last_event_seq())
+    return resp
 
 
 # ---------- Pydantic Models ----------
@@ -528,7 +555,7 @@ def auth_logout(response: Response) -> dict[str, Any]:
 # ---------- Health & Sync ----------
 
 @app.get("/api/health")
-def health(request: Request) -> dict[str, Any]:
+def health(request: Request, response: Response) -> dict[str, Any]:
     sess = _get_session(request)
     if sess is None and _auth_required():
         return {
@@ -537,10 +564,16 @@ def health(request: Request) -> dict[str, Any]:
             "sync_write_through": SYNC_WRITE_THROUGH,
             "gdrive_connected": tenant_manager.drive is not None,
         }
+    min_seq = _parse_min_seq(request)
     try:
-        st = _resolve_store_for_session(sess) if sess else tenant_manager.get_store("default")
+        st = (
+            _resolve_store_for_session(sess, check_remote=True, min_seq=min_seq)
+            if sess
+            else tenant_manager.get_store("default", min_seq=min_seq)
+        )
     except HTTPException:
         return {"status": "ok", "runtime": "vercel-serverless" if IS_VERCEL else "standard", "needs_reauth": True}
+    response.headers["X-Store-Seq"] = str(st.get_last_event_seq())
     ai_stats = st.get_ai_spend_summary()
     bills_summary = st.list_sale_bills()["summary"]
     return {

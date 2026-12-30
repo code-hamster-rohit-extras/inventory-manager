@@ -3,6 +3,7 @@
 
   const state = {
     auth: { user: null },
+    minSeq: 0,
     meta: { companies: [], stockists: [], parties: [], products: [], settings: {} },
     selectedFiles: [],
     stagedImages: [],
@@ -90,8 +91,12 @@
     const method = (fetchOpts.method || "GET").toUpperCase();
     const isMut = method !== "GET" && method !== "HEAD";
     if (!silent) showLoader(loadingText || labelForRequest(url, method), isMut);
+    const headers = new Headers(fetchOpts.headers || {});
+    if (state.minSeq > 0) headers.set("X-Min-Seq", String(state.minSeq));
     try {
-      const resp = await fetch(url, fetchOpts);
+      const resp = await fetch(url, { ...fetchOpts, headers, cache: "no-store" });
+      const seqHdr = Number(resp.headers.get("X-Store-Seq") || 0);
+      if (seqHdr > state.minSeq) state.minSeq = seqHdr;
       if (resp.status === 401 && !url.startsWith("/api/auth/")) {
         $("lockOverlay").classList.add("open");
         throw new Error("Sign in required.");

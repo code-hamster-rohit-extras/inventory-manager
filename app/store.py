@@ -514,25 +514,36 @@ class InventoryStore:
     def _uncompacted_event_count(self) -> int:
         return int(self._state.get("last_event_seq", 0)) - int(self._state.get("snapshot_event_seq", 0))
 
-    def ensure_ready(self, check_remote: bool = False) -> None:
+    def get_last_event_seq(self) -> int:
+        with self._lock:
+            return int(self._state.get("last_event_seq", 0))
+
+    def ensure_ready(self, check_remote: bool = False, min_seq: int = 0) -> None:
         if not self._initialized:
             self.init()
+        if not (self.write_through and self.drive is not None):
             return
-        if check_remote and self.write_through and self.drive is not None:
-            if time.time() - self._last_pull_ts > REMOTE_CHECK_INTERVAL_SEC:
-                with self._lock:
-                    try:
-                        event_files = self.drive.list_files(self._rpath(DRIVE_EVENTS_DIR))
-                        seen_seq = int(self._state.get("last_event_seq", 0))
-                        new_efs = [
-                            ef for ef in event_files
-                            if not ((m := re.match(r"^(\d+)_", ef.get("name", ""))) and int(m.group(1)) <= seen_seq)
-                        ]
-                        for ef in sorted(new_efs, key=lambda f: f.get("name", "")):
-                            self._apply_event(json.loads(self.drive.download_bytes(ef["id"]).decode("utf-8")))
-                        self._last_pull_ts = time.time()
-                    except Exception:
-                        pass
+        local_seq = self.get_last_event_seq()
+        force_pull = min_seq > local_seq
+        stale_check = check_remote and (time.time() - self._last_pull_ts > REMOTE_CHECK_INTERVAL_SEC)
+        if not (force_pull or stale_check):
+            return
+        with self._lock:
+            try:
+                event_files = self.drive.list_files(self._rpath(DRIVE_EVENTS_DIR))
+                seen_seq = int(self._state.get("last_event_seq", 0))
+                new_efs = [
+                    ef for ef in event_files
+                    if not ((m := re.match(r"^(\d+)_", ef.get("name", ""))) and int(m.group(1)) <= seen_seq)
+                ]
+                for ef in sorted(new_efs, key=lambda f: f.get("name", "")):
+                    self._apply_event(json.loads(self.drive.download_bytes(ef["id"]).decode("utf-8")))
+                # If another serverless instance compacted state.json & deleted event files, re-pull snapshot
+                if min_seq > int(self._state.get("last_event_seq", 0)):
+                    self._pull_from_drive()
+                self._last_pull_ts = time.time()
+            except Exception:
+                pass
 
     def flush_if_write_through(self) -> None:
         if self.write_through and self.drive is not None:
@@ -2636,7 +2647,9 @@ class TenantManager:
         else:
             self.drive = None
 
-    def get_store(self, tenant_id: str, check_remote: bool = False, business_name: str = "") -> InventoryStore:
+    def get_store(
+        self, tenant_id: str, check_remote: bool = False, business_name: str = "", min_seq: int = 0
+    ) -> InventoryStore:
         tid = tenant_id or "default"
         with self._lock:
             st = self._stores.get(tid)
@@ -2648,7 +2661,7 @@ class TenantManager:
                     business_name=business_name,
                 )
                 self._stores[tid] = st
-        st.ensure_ready(check_remote=check_remote)
+        st.ensure_ready(check_remote=check_remote, min_seq=min_seq)
         return st
 
     def get_user_drive_store(
@@ -2660,6 +2673,7 @@ class TenantManager:
         root_folder_name: str = "inventory-manager",
         check_remote: bool = False,
         business_name: str = "",
+        min_seq: int = 0,
     ) -> InventoryStore:
         """Connect directly to an individual user's OWN Google Drive (cached in memory per user!)."""
         cache_key = f"gdrive_{owner_id}"
@@ -2686,7 +2700,7 @@ class TenantManager:
             elif st.drive is not None and refresh_token and st.drive.refresh_token != refresh_token:
                 st.drive.refresh_token = refresh_token
                 st.drive._access_token = ""
-        st.ensure_ready(check_remote=check_remote)
+        st.ensure_ready(check_remote=check_remote, min_seq=min_seq)
         return st
 
     def shutdown_all(self) -> None:
