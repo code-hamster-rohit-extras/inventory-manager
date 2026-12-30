@@ -2382,6 +2382,239 @@ class InventoryStore:
             }
             self._record_event("ai_usage_logged", {"entry": entry}, sync_immediately=False)
 
+    def get_analytics(
+        self,
+        stockist_id: int | None = None,
+        low_stock_threshold: float = 10.0,
+        expiring_days: int = 90,
+        months: int = 12,
+    ) -> dict[str, Any]:
+        with self._lock:
+            s = self._state
+            today = date.today()
+            cur_month = today.strftime("%Y-%m")
+            cutoff_90 = (today.toordinal() - 90)
+            threshold = max(round_qty(low_stock_threshold), 0.0)
+            exp_window = max(int(expiring_days), 1)
+
+            # 1. Monthly sales & pending + running cumulative totals + top due parties
+            by_month: dict[str, dict[str, Any]] = {}
+            due_by_party: dict[str, dict[str, Any]] = {}
+            total_bills = 0
+            pending_bills_count = 0
+
+            for b in s["sale_bills"].values():
+                if b.get("is_void"):
+                    continue
+                if stockist_id and int(b.get("stockist_id") or 0) != int(stockist_id):
+                    continue
+                bdate = (b.get("bill_date") or "")[:10]
+                mo = bdate[:7] if re.match(r"^\d{4}-\d{2}$", bdate[:7]) else cur_month
+                net = round_money(b.get("net_total"))
+                paid = round_money(b.get("amount_paid"))
+                due = round_money(max(net - paid, 0.0))
+
+                row = by_month.setdefault(
+                    mo,
+                    {"month": mo, "bills_count": 0, "pending_bills_count": 0, "sale": 0.0, "paid": 0.0, "due": 0.0},
+                )
+                row["bills_count"] += 1
+                row["sale"] = round_money(row["sale"] + net)
+                row["paid"] = round_money(row["paid"] + paid)
+                row["due"] = round_money(row["due"] + due)
+                total_bills += 1
+
+                if due > 0.005:
+                    row["pending_bills_count"] += 1
+                    pending_bills_count += 1
+                    pid_key = str(b.get("party_id") or b.get("party_name") or "unknown")
+                    pty = s["parties"].get(str(b.get("party_id")), {})
+                    dp = due_by_party.setdefault(
+                        pid_key,
+                        {
+                            "party_id": b.get("party_id"),
+                            "party_name": pty.get("name") or "Unknown",
+                            "party_phone": pty.get("phone", ""),
+                            "pending_bills": 0,
+                            "due": 0.0,
+                            "oldest_bill_date": bdate or cur_month + "-01",
+                        },
+                    )
+                    dp["pending_bills"] += 1
+                    dp["due"] = round_money(dp["due"] + due)
+                    if bdate and bdate < dp["oldest_bill_date"]:
+                        dp["oldest_bill_date"] = bdate
+
+            monthly_all = []
+            cum_sale = cum_paid = cum_due = 0.0
+            for mo in sorted(by_month.keys()):
+                r = by_month[mo]
+                cum_sale = round_money(cum_sale + r["sale"])
+                cum_paid = round_money(cum_paid + r["paid"])
+                cum_due = round_money(cum_due + r["due"])
+                monthly_all.append(
+                    {
+                        **r,
+                        "cumulative_sale": cum_sale,
+                        "cumulative_paid": cum_paid,
+                        "cumulative_due": cum_due,
+                    }
+                )
+
+            monthly_sliced = monthly_all[-months:] if months and months > 0 else monthly_all
+            cur_row = by_month.get(cur_month, {"bills_count": 0, "pending_bills_count": 0, "sale": 0.0, "paid": 0.0, "due": 0.0})
+
+            top_due_parties = []
+            for dp in due_by_party.values():
+                try:
+                    oldest_days = max((today - date.fromisoformat(dp["oldest_bill_date"])).days, 0)
+                except ValueError:
+                    oldest_days = 0
+                top_due_parties.append({**dp, "oldest_days": oldest_days})
+            top_due_parties.sort(key=lambda x: (-x["due"], -x["oldest_days"]))
+
+            # 2. Recent 90-day net sold quantity per product (for velocity / days-left estimate)
+            lot_map = s["stock_lots"]
+            bal = self._lot_balances_map()
+            sold_90_by_prod: dict[int, float] = {}
+            for m in s["stock_movements"]:
+                mtype = m.get("movement_type", "")
+                if mtype not in ("OUT", "EDIT_OUT", "EDIT_RETURN", "VOID_RETURN"):
+                    continue
+                lid_str = str(m.get("lot_id"))
+                lot = lot_map.get(lid_str)
+                if not lot:
+                    continue
+                if stockist_id and int(lot.get("stockist_id") or 0) != int(stockist_id):
+                    continue
+                mdate_str = (m.get("created_at") or "")[:10]
+                try:
+                    if date.fromisoformat(mdate_str).toordinal() < cutoff_90:
+                        continue
+                except ValueError:
+                    continue
+                pid = int(lot["product_id"])
+                # OUT / EDIT_OUT have negative qty_delta; returns have positive qty_delta
+                sold_90_by_prod[pid] = round_qty(sold_90_by_prod.get(pid, 0.0) - float(m.get("qty_delta") or 0.0))
+
+            # 3. Low / Out-of-stock products & Expiring / Expired lots
+            qty_by_prod: dict[int, float] = {}
+            lots_by_prod: dict[int, int] = {}
+            expiring: list[dict[str, Any]] = []
+            expired_count = expiring_30_count = expiring_soon_count = 0
+            expiry_risk_value = 0.0
+
+            for l in lot_map.values():
+                if stockist_id and int(l.get("stockist_id") or 0) != int(stockist_id):
+                    continue
+                lid = int(l["lot_id"])
+                pid = int(l["product_id"])
+                avail = bal.get(lid, 0.0)
+                qty_by_prod[pid] = round_qty(qty_by_prod.get(pid, 0.0) + avail)
+                lots_by_prod[pid] = lots_by_prod.get(pid, 0) + 1
+
+                if avail <= 0:
+                    continue
+                enorm = l.get("expiry_norm", "")
+                if not enorm or not re.match(r"^\d{4}-\d{2}$", enorm):
+                    continue
+                yr, mo_num = map(int, enorm.split("-"))
+                exp_date = date(yr, 12, 31) if mo_num == 12 else date.fromordinal(date(yr, mo_num + 1, 1).toordinal() - 1)
+                days_left = (exp_date - today).days
+                if days_left > exp_window:
+                    continue
+
+                if days_left < 0:
+                    bucket = "EXPIRED"
+                    expired_count += 1
+                elif days_left <= 30:
+                    bucket = "30_DAYS"
+                    expiring_30_count += 1
+                else:
+                    bucket = "SOON"
+                    expiring_soon_count += 1
+
+                risk_val = round_money(avail * float(l.get("purchase_rate") or 0))
+                expiry_risk_value = round_money(expiry_risk_value + risk_val)
+                prod = s["products"].get(str(pid), {})
+                stk = s["stockists"].get(str(l.get("stockist_id")), {})
+                expiring.append(
+                    {
+                        "lot_id": lid,
+                        "product_id": pid,
+                        "product_name": prod.get("canonical_name", ""),
+                        "stockist_name": stk.get("name", ""),
+                        "batch_no": l.get("batch_no", ""),
+                        "expiry_norm": enorm,
+                        "days_left": days_left,
+                        "bucket": bucket,
+                        "available_qty": avail,
+                        "purchase_rate": round_money(l.get("purchase_rate")),
+                        "value_at_risk": risk_val,
+                    }
+                )
+            expiring.sort(key=lambda x: (x["days_left"], -x["value_at_risk"]))
+
+            low_stock: list[dict[str, Any]] = []
+            out_of_stock_count = low_stock_count = 0
+            for pid, qty in qty_by_prod.items():
+                if qty <= 0:
+                    status = "OUT"
+                    out_of_stock_count += 1
+                elif qty <= threshold:
+                    status = "LOW"
+                    low_stock_count += 1
+                else:
+                    continue
+                prod = s["products"].get(str(pid), {})
+                sold_90 = max(round_qty(sold_90_by_prod.get(pid, 0.0)), 0.0)
+                daily_pace = sold_90 / 90.0
+                days_left = round(qty / daily_pace) if (qty > 0 and daily_pace > 0) else None
+                low_stock.append(
+                    {
+                        "product_id": pid,
+                        "product_name": prod.get("canonical_name", ""),
+                        "available_qty": qty,
+                        "lots_count": lots_by_prod.get(pid, 0),
+                        "sold_90d": sold_90,
+                        "days_left": days_left,
+                        "status": status,
+                    }
+                )
+            low_stock.sort(key=lambda x: (0 if x["status"] == "OUT" else 1, x["available_qty"], -x["sold_90d"]))
+
+            return {
+                "params": {
+                    "stockist_id": stockist_id,
+                    "low_stock": threshold,
+                    "expiring_days": exp_window,
+                    "months": months,
+                    "current_month": cur_month,
+                },
+                "summary": {
+                    "total_bills": total_bills,
+                    "pending_bills_count": pending_bills_count,
+                    "cumulative_sale": cum_sale,
+                    "cumulative_paid": cum_paid,
+                    "cumulative_due": cum_due,
+                    "current_month_bills": cur_row["bills_count"],
+                    "current_month_sale": cur_row["sale"],
+                    "current_month_paid": cur_row["paid"],
+                    "current_month_due": cur_row["due"],
+                    "current_month_pending_bills": cur_row["pending_bills_count"],
+                    "out_of_stock_count": out_of_stock_count,
+                    "low_stock_count": low_stock_count,
+                    "expired_count": expired_count,
+                    "expiring_30_count": expiring_30_count,
+                    "expiring_soon_count": expiring_soon_count,
+                    "expiry_risk_value": expiry_risk_value,
+                },
+                "monthly": monthly_sliced,
+                "low_stock": low_stock,
+                "expiring": expiring,
+                "top_due_parties": top_due_parties[:20],
+            }
+
 
 class TenantManager:
     """Caches one isolated InventoryStore per tenant workspace (zero cross-tenant interference)."""

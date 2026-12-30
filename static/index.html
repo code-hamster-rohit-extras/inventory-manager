@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <title>Inventory Manager</title>
-  <link rel="stylesheet" href="/static/styles.css?v=8">
+  <link rel="stylesheet" href="/static/styles.css?v=12">
 </head>
 <body>
   <header class="app-header">
@@ -28,6 +28,9 @@
       </div>
 
       <div class="header-right">
+        <button class="icon-btn" id="btnAnalytics" data-tab="analytics" title="Analytics" aria-label="Analytics">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>
+        </button>
         <button class="sync-pill" id="syncPill" title="Sync to Google Drive">Connecting...</button>
         <nav class="top-nav" aria-label="Primary navigation">
           <button class="nav-btn active" data-tab="intake">
@@ -341,6 +344,68 @@
         <div id="aiStatusBox" class="muted">Loading...</div>
       </div>
     </section>
+
+    <!-- Analytics -->
+    <section id="tab-analytics" class="tab-panel">
+      <div class="card">
+        <div class="filter-bar analytics-filters">
+          <label class="field">Stockist
+            <select id="anStockist"><option value="">All Stockists</option></select>
+          </label>
+          <label class="field">Low Stock &le;
+            <input id="anLowStock" type="number" min="0" step="1" value="10">
+          </label>
+          <label class="field">Expiring &le; (days)
+            <input id="anExpDays" type="number" min="1" max="3650" step="1" value="90">
+          </label>
+          <label class="field">Months
+            <select id="anMonths">
+              <option value="6">Last 6</option>
+              <option value="12" selected>Last 12</option>
+              <option value="24">Last 24</option>
+              <option value="0">All</option>
+            </select>
+          </label>
+          <button class="btn btn-primary" id="btnAnApply">Apply</button>
+        </div>
+        <div class="stats-row" id="anKpis"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Monthly Sales &amp; Pending</h2>
+        <div class="chart-legend">
+          <span><span class="legend-dot" style="background:var(--brand)"></span>Sale</span>
+          <span><span class="legend-dot" style="background:#e11d48"></span>Pending Due</span>
+        </div>
+        <div id="anChartBox" class="chart-box"></div>
+        <div id="anMonthlyList" class="stack-list" style="margin-top:12px"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">
+          <span>Low &amp; Out of Stock</span>
+          <span class="badge badge-expired" id="anLowBadge">0</span>
+        </h2>
+        <div id="anLowStockList" class="stack-list"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">
+          <span>Expiring &amp; Expired</span>
+          <span class="badge badge-near_expiry" id="anExpBadge">0</span>
+        </h2>
+        <div class="stats-row" id="anExpiryStats"></div>
+        <div id="anExpiryList" class="stack-list"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">
+          <span>Pending Parties</span>
+          <span class="badge badge-unpaid" id="anDuePartiesBadge">0</span>
+        </h2>
+        <div id="anDuePartiesList" class="stack-list"></div>
+      </div>
+    </section>
   </main>
 
   <nav class="bottom-nav" aria-label="Mobile navigation">
@@ -397,6 +462,6 @@
   <datalist id="dlProducts"></datalist>
 
   <div class="toast" id="toast"></div>
-  <script src="/static/app.js?v=11"></script>
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>

@@ -82,6 +82,7 @@
     if (tab === "stock") loadInventory();
     if (tab === "newbill") prepareNewBillTab();
     if (tab === "register") loadRegister();
+    if (tab === "analytics") loadAnalytics();
     if (tab === "settings") loadSettingsAndHealth();
     if (tab === "intake") { loadIntakeHistory(); loadHomeKpis(); }
   }
@@ -135,6 +136,10 @@
     const curRegStk = $("regStockist").value;
     $("regStockist").innerHTML = stockistOpts("All Stockists");
     $("regStockist").value = curRegStk;
+
+    const curAnStk = $("anStockist").value;
+    $("anStockist").innerHTML = stockistOpts("All Stockists");
+    $("anStockist").value = curAnStk;
 
     const curRegPty = $("regParty").value;
     $("regParty").innerHTML =
@@ -1205,6 +1210,157 @@
   }
   $("btnRegRefresh").addEventListener("click", loadRegister);
   $("btnRegCsv").addEventListener("click", () => (window.location = `/api/sales/export/csv?${regQuery()}`));
+
+  // ---------- Analytics ----------
+  function fmtShort(v) {
+    const n = Number(v || 0);
+    if (n >= 100000) return "\u20B9" + (n / 100000).toFixed(1) + "L";
+    if (n >= 1000) return "\u20B9" + (n / 1000).toFixed(1) + "k";
+    return "\u20B9" + n.toFixed(0);
+  }
+
+  function renderSalesChart(monthly) {
+    const box = $("anChartBox");
+    if (!monthly || !monthly.length) {
+      box.innerHTML = `<div class="muted" style="padding:10px 0">No sales data yet.</div>`;
+      return;
+    }
+    const W = 640, H = 200, padL = 52, padR = 12, padT = 14, padB = 34;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const maxVal = Math.max(...monthly.map((m) => Math.max(m.sale, m.due)), 1);
+    const slotW = plotW / monthly.length;
+    const barW = Math.max(Math.min(slotW * 0.34, 22), 5);
+    const ticks = [0, 0.5, 1].map((t) => {
+      const y = padT + plotH * (1 - t);
+      return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#e2e8f0" stroke-width="1"/>` +
+             `<text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="#64748b">${esc(fmtShort(maxVal * t))}</text>`;
+    }).join("");
+    const bars = monthly.map((m, i) => {
+      const cx = padL + slotW * (i + 0.5);
+      const hSale = (m.sale / maxVal) * plotH;
+      const hDue = (m.due / maxVal) * plotH;
+      const label = monthly.length <= 12 ? m.month.slice(2) : (i % 2 === 0 ? m.month.slice(2) : "");
+      return `
+        <rect x="${(cx - barW - 1).toFixed(1)}" y="${(padT + plotH - hSale).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(hSale, 0).toFixed(1)}" rx="3" fill="#0d9488"><title>${esc(m.month)} Sale: ${money(m.sale)}</title></rect>
+        <rect x="${(cx + 1).toFixed(1)}" y="${(padT + plotH - hDue).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(hDue, 0).toFixed(1)}" rx="3" fill="#e11d48"><title>${esc(m.month)} Due: ${money(m.due)}</title></rect>
+        ${label ? `<text x="${cx.toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="10" fill="#64748b">${esc(label)}</text>` : ""}
+      `;
+    }).join("");
+    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Monthly sales and pending due chart">${ticks}${bars}</svg>`;
+  }
+
+  async function loadAnalytics() {
+    const p = new URLSearchParams();
+    if ($("anStockist").value) p.set("stockist_id", $("anStockist").value);
+    p.set("low_stock", $("anLowStock").value || "10");
+    p.set("expiring_days", $("anExpDays").value || "90");
+    p.set("months", $("anMonths").value);
+    const data = await api(`/api/analytics?${p}`);
+    const s = data.summary;
+
+    $("anKpis").innerHTML = `
+      <div class="stat-card"><small>Total Sale</small><strong>${money(s.cumulative_sale)}</strong><span class="stat-sub">${s.total_bills} bills</span></div>
+      <div class="stat-card"><small>Total Due</small><strong style="color:${s.cumulative_due > 0 ? "var(--red)" : "var(--green)"}">${money(s.cumulative_due)}</strong><span class="stat-sub">${s.pending_bills_count} pending</span></div>
+      <div class="stat-card"><small>This Month</small><strong>${money(s.current_month_sale)}</strong><span class="stat-sub">Due: ${money(s.current_month_due)}</span></div>
+      <div class="stat-card"><small>Expiry Risk</small><strong style="color:${s.expiry_risk_value > 0 ? "var(--amber)" : "var(--text)"}">${money(s.expiry_risk_value)}</strong><span class="stat-sub">${s.expired_count} expired</span></div>
+    `;
+
+    renderSalesChart(data.monthly);
+
+    const monthlyDesc = (data.monthly || []).slice().reverse();
+    $("anMonthlyList").innerHTML = monthlyDesc.length
+      ? monthlyDesc.map((m) => `
+        <div class="record-card">
+          <div class="record-card-top">
+            <div class="record-card-title mono">${esc(m.month)}</div>
+            <span class="badge ${m.due > 0 ? "badge-unpaid" : "badge-paid"}">${m.pending_bills_count} pending / ${m.bills_count} bills</span>
+          </div>
+          <div class="record-card-meta">
+            <div class="rc-kv"><small>Sale</small><strong>${money(m.sale)}</strong></div>
+            <div class="rc-kv"><small>Paid</small><span style="color:var(--green)">${money(m.paid)}</span></div>
+            <div class="rc-kv"><small>Due</small><strong style="color:${m.due > 0 ? "var(--red)" : "var(--text)"}">${money(m.due)}</strong></div>
+            <div class="rc-kv"><small>Cum. Sale</small><span>${money(m.cumulative_sale)}</span></div>
+            <div class="rc-kv"><small>Cum. Due</small><span>${money(m.cumulative_due)}</span></div>
+          </div>
+        </div>`).join("")
+      : `<div class="muted">No monthly sales yet.</div>`;
+
+    $("anLowBadge").textContent = String((data.low_stock || []).length);
+    $("anLowStockList").innerHTML = (data.low_stock || []).length
+      ? data.low_stock.map((item) => `
+        <div class="record-card">
+          <div class="record-card-top">
+            <div class="record-card-title">${esc(item.product_name)}</div>
+            <span class="badge ${item.status === "OUT" ? "badge-expired" : "badge-near_expiry"}">${item.status === "OUT" ? "OUT" : "LOW"}</span>
+          </div>
+          <div class="record-card-meta">
+            <div class="rc-kv"><small>Qty Left</small><strong>${fmtQty(item.available_qty)}</strong></div>
+            <div class="rc-kv"><small>Lots</small><span>${item.lots_count}</span></div>
+            <div class="rc-kv"><small>Sold (90d)</small><span>${fmtQty(item.sold_90d)}</span></div>
+            <div class="rc-kv"><small>Est. Days Left</small><span>${item.days_left !== null ? item.days_left + "d" : "—"}</span></div>
+          </div>
+        </div>`).join("")
+      : `<div class="muted">All products are above threshold.</div>`;
+
+    $("anExpBadge").textContent = String((data.expiring || []).length);
+    $("anExpiryStats").innerHTML = `
+      <div class="stat-card"><small>Expired</small><strong style="color:var(--red)">${s.expired_count}</strong></div>
+      <div class="stat-card"><small>&le; 30 Days</small><strong style="color:var(--amber)">${s.expiring_30_count}</strong></div>
+      <div class="stat-card"><small>Later Soon</small><strong>${s.expiring_soon_count}</strong></div>
+      <div class="stat-card"><small>At Risk</small><strong>${money(s.expiry_risk_value)}</strong></div>
+    `;
+    $("anExpiryList").innerHTML = (data.expiring || []).length
+      ? data.expiring.map((l) => `
+        <div class="record-card">
+          <div class="record-card-top">
+            <div>
+              <div class="record-card-title">${esc(l.product_name)}</div>
+              <div class="small muted mono">${esc(l.batch_no || "-")} &bull; ${esc(l.stockist_name)}</div>
+            </div>
+            <span class="badge ${l.bucket === "EXPIRED" ? "badge-expired" : "badge-near_expiry"}">${l.days_left < 0 ? Math.abs(l.days_left) + "d ago" : l.days_left + "d left"}</span>
+          </div>
+          <div class="record-card-meta">
+            <div class="rc-kv"><small>Expiry</small><span>${esc(l.expiry_norm)}</span></div>
+            <div class="rc-kv"><small>Qty</small><strong>${fmtQty(l.available_qty)}</strong></div>
+            <div class="rc-kv"><small>Buy Rate</small><span>${money(l.purchase_rate)}</span></div>
+            <div class="rc-kv"><small>At Risk</small><strong>${money(l.value_at_risk)}</strong></div>
+          </div>
+          <div class="record-card-actions">
+            <button class="btn btn-sm btn-soft" data-antrace="${l.lot_id}">Trace</button>
+          </div>
+        </div>`).join("")
+      : `<div class="muted">No lots expiring within this window.</div>`;
+    $("anExpiryList").querySelectorAll("[data-antrace]").forEach((btn) =>
+      btn.addEventListener("click", () => openTraceModal(btn.dataset.antrace))
+    );
+
+    $("anDuePartiesBadge").textContent = String((data.top_due_parties || []).length);
+    $("anDuePartiesList").innerHTML = (data.top_due_parties || []).length
+      ? data.top_due_parties.map((p) => {
+          const digits = (p.party_phone || "").replace(/\D/g, "");
+          const msg = `Reminder: Pending balance of ${money(p.due)} across ${p.pending_bills} bill(s). Oldest bill date: ${p.oldest_bill_date}.`;
+          const wa = digits ? `https://wa.me/${digits}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+          return `
+          <div class="record-card">
+            <div class="record-card-top">
+              <div class="record-card-title">${esc(p.party_name)}</div>
+              <strong style="color:var(--red)">${money(p.due)}</strong>
+            </div>
+            <div class="record-card-meta">
+              <div class="rc-kv"><small>Pending Bills</small><span>${p.pending_bills}</span></div>
+              <div class="rc-kv"><small>Oldest Bill</small><span>${esc(p.oldest_bill_date)}</span></div>
+              <div class="rc-kv"><small>Age</small><span>${p.oldest_days}d</span></div>
+              <div class="rc-kv"><small>WhatsApp</small><span>${esc(p.party_phone || "-")}</span></div>
+            </div>
+            <div class="record-card-actions">
+              <a class="btn btn-sm btn-whatsapp" href="${wa}" target="_blank" rel="noopener">WhatsApp Reminder</a>
+            </div>
+          </div>`;
+        }).join("")
+      : `<div class="muted">No pending balances.</div>`;
+  }
+  $("btnAnApply").addEventListener("click", loadAnalytics);
 
   // ---------- Settings ----------
   $("btnSaveSettings").addEventListener("click", async () => {

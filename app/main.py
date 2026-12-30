@@ -588,6 +588,22 @@ def meta(request: Request) -> dict[str, Any]:
     return _current_store(request).get_meta()
 
 
+@app.get("/api/analytics")
+def api_analytics(
+    request: Request,
+    stockist_id: int | None = Query(default=None),
+    low_stock: float = Query(default=10.0, ge=0),
+    expiring_days: int = Query(default=90, ge=1, le=3650),
+    months: int = Query(default=12, ge=0, le=120),
+) -> dict[str, Any]:
+    return _current_store(request).get_analytics(
+        stockist_id=stockist_id,
+        low_stock_threshold=low_stock,
+        expiring_days=expiring_days,
+        months=months,
+    )
+
+
 @app.put("/api/settings")
 def api_update_settings(request: Request, payload: SettingsUpdateIn) -> dict[str, str]:
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}
