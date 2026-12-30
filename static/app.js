@@ -1140,6 +1140,18 @@
   }
 
   // ---------- Register ----------
+  let regDefaultsApplied = false;
+  function ensureRegMonthDefaults() {
+    if (regDefaultsApplied) return;
+    regDefaultsApplied = true;
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth() + 1;
+    const lastDay = new Date(y, m, 0).getDate();
+    const mm = String(m).padStart(2, "0");
+    if (!$("regFrom").value) $("regFrom").value = `${y}-${mm}-01`;
+    if (!$("regTo").value) $("regTo").value = `${y}-${mm}-${String(lastDay).padStart(2, "0")}`;
+  }
   function regQuery() {
     const p = new URLSearchParams();
     if ($("regStockist").value) p.set("stockist_id", $("regStockist").value);
@@ -1151,6 +1163,7 @@
     return p.toString();
   }
   async function loadRegister() {
+    ensureRegMonthDefaults();
     const res = await api(`/api/sales?${regQuery()}`);
     const s = res.summary;
     $("regStats").innerHTML = `
@@ -1164,8 +1177,8 @@
         <div class="record-card">
           <div class="record-card-top">
             <div>
-              <div class="record-card-title mono">${esc(b.bill_number)}${b.revision_no > 1 ? ` <span class="badge badge-teal">R${b.revision_no}</span>` : ""}</div>
-              <div class="small muted">${esc(b.party_name)} &bull; ${esc(b.bill_date)}</div>
+              <div class="record-card-title">${esc(b.party_name)}${b.revision_no > 1 ? ` <span class="badge badge-teal">R${b.revision_no}</span>` : ""}</div>
+              <div class="small muted mono">${esc(b.bill_number)} &bull; ${esc(b.bill_date)}</div>
             </div>
             <span class="badge badge-${b.payment_status.toLowerCase()}">${esc(b.payment_status)}</span>
           </div>
