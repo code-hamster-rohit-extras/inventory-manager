@@ -151,10 +151,8 @@ def main() -> None:
 
     print("\nSUCCESS! Copy these lines into your .env and Vercel Environment Variables:\n")
     print("STORAGE_MODE=gdrive")
-    print(f"GDRIVE_CLIENT_ID={client_id}")
-    print(f"GDRIVE_CLIENT_SECRET={client_secret}")
     print(f"GDRIVE_WEB_CLIENT_ID={client_id}")
-    print(f"GDRIVE_WEB_CLIENT_SECRET={client_secret}")
+    print(f"GOOGLE_WEB_CLIENT_SECRET={client_secret}")
     print(f"GDRIVE_REFRESH_TOKEN={refresh_token}")
     print(f"GDRIVE_ROOT_FOLDER_ID={folder_id}")
     print(f"GDRIVE_ROOT_FOLDER_NAME={folder_name}")

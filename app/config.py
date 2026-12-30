@@ -51,15 +51,29 @@ for _folder in (APP_CACHE_DIR, UPLOADS_DIR, BILLS_DIR, EVENTS_CACHE_DIR):
 
 DEFAULT_BUSINESS_NAME = os.getenv("DEFAULT_BUSINESS_NAME", "Medical Stock & Supply").strip()
 
-# Storage backend: "gdrive" (requires OAuth creds below) or "local_temp" (pre-OAuth local testing)
-GDRIVE_CLIENT_ID = os.getenv("GDRIVE_CLIENT_ID", "").strip()
-GDRIVE_CLIENT_SECRET = os.getenv("GDRIVE_CLIENT_SECRET", "").strip()
+# Single unified Google OAuth2 "Web application" client used everywhere:
+#   - Per-user "Continue with Google" (each user connects their own 15 GB Google Drive)
+#   - Optional master Drive registry (`_system/sharing.json` via GDRIVE_REFRESH_TOKEN)
+GDRIVE_WEB_CLIENT_ID = (
+    os.getenv("GDRIVE_WEB_CLIENT_ID", "").strip()
+    or os.getenv("GDRIVE_CLIENT_ID", "").strip()
+)
+GDRIVE_WEB_CLIENT_SECRET = (
+    os.getenv("GOOGLE_WEB_CLIENT_SECRET", "").strip()
+    or os.getenv("GDRIVE_WEB_CLIENT_SECRET", "").strip()
+    or os.getenv("GDRIVE_CLIENT_SECRET", "").strip()
+)
+GOOGLE_REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI", "").strip()
+
+# Aliases kept so internal master Drive client reuses the exact same Web OAuth client
+GDRIVE_CLIENT_ID = GDRIVE_WEB_CLIENT_ID
+GDRIVE_CLIENT_SECRET = GDRIVE_WEB_CLIENT_SECRET
 GDRIVE_REFRESH_TOKEN = os.getenv("GDRIVE_REFRESH_TOKEN", "").strip()
 GDRIVE_ROOT_FOLDER_ID = os.getenv("GDRIVE_ROOT_FOLDER_ID", "").strip()
-GDRIVE_ROOT_FOLDER_NAME = os.getenv("GDRIVE_ROOT_FOLDER_NAME", "InventoryManager").strip()
+GDRIVE_ROOT_FOLDER_NAME = os.getenv("GDRIVE_ROOT_FOLDER_NAME", "inventory-manager").strip()
 
 _requested_mode = os.getenv("STORAGE_MODE", "auto").strip().lower()
-GDRIVE_CONFIGURED = bool(GDRIVE_CLIENT_ID and GDRIVE_CLIENT_SECRET and GDRIVE_REFRESH_TOKEN)
+GDRIVE_CONFIGURED = bool(GDRIVE_WEB_CLIENT_ID and GDRIVE_WEB_CLIENT_SECRET and GDRIVE_REFRESH_TOKEN)
 if _requested_mode == "gdrive":
     STORAGE_MODE = "gdrive"
 elif _requested_mode == "local_temp":
@@ -74,14 +88,7 @@ SYNC_WRITE_THROUGH = _as_bool(os.getenv("SYNC_WRITE_THROUGH"), IS_VERCEL)
 # Compact event log into _system/state.json every N events
 COMPACT_EVERY_N_EVENTS = int(os.getenv("COMPACT_EVERY_N_EVENTS", "15"))
 SYNC_INTERVAL_SEC = float(os.getenv("SYNC_INTERVAL_SEC", "2.0"))
-# Single-user app: avoid hammering Drive list_files on every tab switch
 REMOTE_CHECK_INTERVAL_SEC = float(os.getenv("REMOTE_CHECK_INTERVAL_SEC", "60.0"))
-
-# Google Drive OAuth2 (Web Client for per-user "Continue with Google" BYO-Drive)
-GDRIVE_WEB_CLIENT_ID = os.getenv("GDRIVE_WEB_CLIENT_ID", "").strip()
-GDRIVE_WEB_CLIENT_SECRET = os.getenv("GDRIVE_WEB_CLIENT_SECRET", "").strip()
-# Optional explicit override; otherwise auto-derived from incoming request URL
-GOOGLE_REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI", "").strip()
 
 # Optional legacy passcode (also lets owner claim the existing "default" workspace during transition)
 APP_PASSCODE = os.getenv("APP_PASSCODE", "").strip()

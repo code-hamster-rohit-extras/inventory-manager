@@ -415,7 +415,10 @@ def auth_status(request: Request) -> dict[str, Any]:
 @app.get("/api/auth/google/start")
 def auth_google_start(request: Request, next: str = Query(default="/")) -> RedirectResponse:
     if not GDRIVE_WEB_CLIENT_ID or not GDRIVE_WEB_CLIENT_SECRET:
-        raise HTTPException(status_code=501, detail="Google Web OAuth is not configured yet (set GDRIVE_WEB_CLIENT_ID and GDRIVE_WEB_CLIENT_SECRET).")
+        raise HTTPException(
+            status_code=501,
+            detail="Google Web OAuth is not configured yet (set GDRIVE_WEB_CLIENT_ID and GOOGLE_WEB_CLIENT_SECRET).",
+        )
     safe_next = next if next.startswith("/") and not next.startswith("//") else "/"
     state = f"{secrets.token_urlsafe(18)}|{safe_next}"
     params = {
