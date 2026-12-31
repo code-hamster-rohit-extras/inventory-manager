@@ -242,7 +242,7 @@ def test_same_supplier_bill_twice(visit):
     assert shop.in_stock() == [100]
     page.click("#btnIntakeSave")
     question.get_by_role("button", name="Add it again").click()
-    shop.says("Saved.")
+    expect(page.locator("#intakeBillNo")).to_have_value("")  # the message of the first time may still be there
     assert sorted(shop.in_stock()) == [10, 100]
 
 
