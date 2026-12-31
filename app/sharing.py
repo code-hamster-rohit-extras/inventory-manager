@@ -202,7 +202,7 @@ class SharingRegistry:
         """What is needed to open the owner's workspace, if the owner allows this viewer to see it."""
         entry = self._current().get(owner_id) or {}
         if not self._may_view(entry, normalize_email(email)):
-            raise AccessDenied("This workspace is not shared with you.")
+            raise AccessDenied("This workspace is not shared with you.", code="not_shared")
         return Access(
             owner_id=owner_id,
             owner_email=entry.get("owner_email") or "",

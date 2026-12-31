@@ -56,6 +56,9 @@ def test_share_look_and_stop(visit, shop):
     owner.says("private")
     page.fill("#viewerBillSearch", "sharma")
     viewer.says("not shared with you")
+    expect(page.locator("#viewer")).to_be_hidden()
+    assert page.locator("#viewerBills").inner_text() == "" and page.locator("#viewerStock").inner_text() == ""
+    expect(page.locator("#sharedList")).to_contain_text("Nobody has shared a workspace")
 
 
 def test_sign_in_screen(visit, cloud):

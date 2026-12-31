@@ -15,6 +15,21 @@ const PER_PAGE = 40;
 let opened = null;
 const address = (path) => `/api/shared/${encodeURIComponent(opened.owner_id)}/${path}`;
 
+/** For every request to the open workspace: when its owner has stopped sharing it, nothing of it stays on the screen. */
+async function ofOwner(request) {
+  const asked = opened;
+  try {
+    return await request();
+  } catch (error) {
+    if (error.code === "not_shared" && asked === opened) {
+      for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+      closeWorkspace();
+      loadWorkspaces().catch(() => {}); // the refusal itself is shown
+    }
+    throw error;
+  }
+}
+
 // ---------- Workspaces shared with me ----------
 
 let workspaces = [];
@@ -36,9 +51,9 @@ async function openWorkspace({ id }) {
   $("viewerTitle").textContent = opened.business_name || opened.display_name;
   $("viewerOwner").textContent = opened.owner_email;
   for (const field of ["viewerStockSearch", "viewerStockist", "viewerBillSearch", "viewerBillStatus"]) $(field).value = "";
-  for (const list of ["viewerStock", "viewerBills", "viewerBillFigures"]) fill($(list), "");
+  clearLists();
   try {
-    const { stockists } = await api(address("meta"), { label: "Opening the workspace…" });
+    const { stockists } = await ofOwner(() => api(address("meta"), { label: "Opening the workspace…" }));
     fillSelect($("viewerStockist"), stockists.map((row) => [row.stockist_id, row.name]), "All stockists");
     showPart("stock");
     $("viewer").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -51,6 +66,11 @@ async function openWorkspace({ id }) {
 function closeWorkspace() {
   opened = null;
   $("viewer").hidden = true;
+  clearLists();
+}
+
+function clearLists() {
+  for (const list of ["viewerStock", "viewerBills", "viewerBillFigures"]) fill($(list), "");
 }
 
 /** "stock" or "bills" */
@@ -69,7 +89,9 @@ const latest = latestOnly();
 const moreButton = (left) => left > 0 && html`<div class="show-more"><button type="button" class="btn" data-do="more">Show more (${quantity(left)} left)</button></div>`;
 
 async function loadStock() {
-  await latest(() => api(withQuery(address("inventory"), { search: $("viewerStockSearch").value.trim(), stockist_id: $("viewerStockist").value })), (groups) => {
+  if (!opened) return; // closed while typing
+  await latest(() => ofOwner(() => api(withQuery(address("inventory"), { search: $("viewerStockSearch").value.trim(), stockist_id: $("viewerStockist").value }))), (groups) => {
+    if (!opened) return;
     const actions = (lot) => html`<button type="button" class="btn btn-sm" data-do="origin" data-id="${lot.lot_id}">Where it came from</button>`;
     fill($("viewerStock"), groups.length === 0 ? emptyState("Nothing found") : html`
       ${groups.slice(0, shown).map((group) => stockGroup(group, actions, { cost: false }))}
@@ -78,7 +100,9 @@ async function loadStock() {
 }
 
 async function loadBills() {
-  await latest(() => api(withQuery(address("sales"), { search: $("viewerBillSearch").value.trim(), status: $("viewerBillStatus").value, limit: shown })), ({ bills, summary }) => {
+  if (!opened) return;
+  await latest(() => ofOwner(() => api(withQuery(address("sales"), { search: $("viewerBillSearch").value.trim(), status: $("viewerBillStatus").value, limit: shown }))), ({ bills, summary }) => {
+    if (!opened) return;
     fill($("viewerBillFigures"), billFigures(summary));
     fill($("viewerBills"), bills.length === 0 ? emptyState("No bills found") : html`
       ${bills.map((bill) => billCard(bill, html`<button type="button" class="btn btn-sm" data-do="bill" data-id="${bill.bill_id}">View</button>`))}
@@ -88,13 +112,13 @@ async function loadBills() {
 
 async function openOrigin({ id }) {
   const photos = address("uploads");
-  const trace = await api(address(`lots/${id}/trace`));
+  const trace = await ofOwner(() => api(address(`lots/${id}/trace`)));
   openDialog(trace.lot.product_name, originView(trace.origin_document, (item) => uploadAddress(item, photos)));
 }
 
 async function openBill({ id }) {
   const pdf = address(`sales/${id}/pdf`);
-  const bill = await api(address(`sales/${id}`));
+  const bill = await ofOwner(() => api(address(`sales/${id}`)));
   const dialog = openDialog(bill.bill_number, html`
     ${billHead(bill)}
     <div class="record-actions">
@@ -102,7 +126,7 @@ async function openBill({ id }) {
       <button type="button" class="btn btn-sm" data-do="download">Download PDF</button>
     </div>
     ${billBody(bill)}`);
-  onActions(dialog, { download: () => download(pdf, "Preparing the PDF…") });
+  onActions(dialog, { download: () => ofOwner(() => download(pdf, "Preparing the PDF…")) });
 }
 
 // ---------- My own sharing ----------
@@ -155,7 +179,7 @@ onActions($("sharedList"), { open: openWorkspace });
 onClick("btnSharedRefresh", loadWorkspaces);
 onClick("btnViewerClose", closeWorkspace);
 for (const [id, format] of [["btnViewerPdf", "pdf"], ["btnViewerCsv", "csv"]]) {
-  onClick(id, () => download(address(`snapshot?fmt=${format}`), "Preparing the stock list…"));
+  onClick(id, () => ofOwner(() => download(address(`snapshot?fmt=${format}`), "Preparing the stock list…")));
 }
 $("viewerParts").addEventListener("click", ({ target }) => {
   if (target.dataset.part) showPart(target.dataset.part);
